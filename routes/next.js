@@ -1,6 +1,8 @@
+import { synthesize } from '../src/tts.js';
+import { spokenIntro } from '../src/track-context.js';
+import { stories, savedStory } from '../src/song-story.js';
 import express from 'express';
-import { dequeue, peekNext, getRecentPlays, consumeAndClearSkipKey } from '../src/state.js';
-import { broadcast } from '../src/ws-broadcast.js';
+import { dequeue, previousTrack, peekNext, getRecentPlays, consumeAndClearSkipKey } from '../src/state.js';
 import { handleInput } from '../src/router.js';
 import { sendFeedback, isRerankerEnabled } from '../src/reranker.js';
 
@@ -32,10 +34,12 @@ function refillFromHistory() {
     .finally(() => { refilling = false; });
 }
 
-router.post('/', (req, res) => {
+router.post('/', async (req, res) => {
+  const command = req.body?.command;
+  const back = command === 'previous';
   // Before dequeuing: the last play is the song that just finished naturally.
   // Send a 'replay' preference signal unless the user explicitly skipped it.
-  if (isRerankerEnabled()) {
+  if (!command && isRerankerEnabled()) {
     const [justFinished] = getRecentPlays(1);
     if (justFinished) {
       const skippedKey = consumeAndClearSkipKey();
@@ -47,7 +51,7 @@ router.post('/', (req, res) => {
     }
   }
 
-  const track = dequeue();
+  const track = back ? previousTrack() : dequeue();
   const queued = peekNext();
   const upNext = queued[0] ? {
     title:          queued[0].title,
@@ -55,12 +59,23 @@ router.post('/', (req, res) => {
     resolvedTitle:  queued[0].resolved_title  ?? queued[0].title,
     resolvedArtist: queued[0].resolved_artist ?? queued[0].artist,
   } : null;
-  // Don't broadcast now-playing here — the client that called /api/next
-  // handles playback directly, and the WS echo would cause a double-play restart.
-  res.json({ track: track ?? null, upNext, message: track ? undefined : 'Queue empty' });
+  if (track) stories.prime(track, queued[0]);
+  if (!back && queued.length < MIN_QUEUE) refillFromHistory();
 
-  // Refill in background whenever queue runs low
-  if (queued.length < MIN_QUEUE) refillFromHistory();
+  // Announce the exact row already selected. The client must not dequeue again.
+  let intro;
+  if (track && (back || command === 'next')) {
+    const song = {title:track.resolvedTitle,artist:track.resolvedArtist,videoId:track.videoId};
+    const story = stories.get(song.videoId)?.story ?? await savedStory(song.videoId);
+    const say = spokenIntro(song,story);
+    const voice = await synthesize(say).catch(err => {
+      console.warn('[Queue] Command speech unavailable:',err.message);
+      return null;
+    });
+    intro = {say,ttsUrl:voice?.url};
+  }
+  const message = back ? 'No previous song in this session.' : 'The queue is empty.';
+  res.json({track,upNext,intro,message:track ? undefined : message});
 });
 
 export default router;

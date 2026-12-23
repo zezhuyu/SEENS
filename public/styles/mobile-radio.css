@@ -1,0 +1,268 @@
+/* SEENSMobile Theme and TabView. The desktop window retains its widget layout. */
+.mobile-radio {
+  --bg:#f5f3ef; --surface:#fefcf8; --surface-2:#edecea; --line:#dddcd7; --line-soft:#eceae7;
+  --ink:#2d2d3d; --ink-2:#60607a; --ink-3:#96979f; --accent:#00916a !important; --accent-weak:#dcf0e8;
+  --font-sans:-apple-system,BlinkMacSystemFont,"Helvetica Neue",sans-serif;
+  --font-mono:ui-monospace,"SF Mono",Menlo,monospace;
+  font-family:var(--font-sans); color:var(--ink); background:var(--bg);
+  --nav-height:78px;
+  --left:env(safe-area-inset-left,0px);
+  --right:env(safe-area-inset-right,0px);
+}
+.mobile-radio[data-theme=dark] {
+  --bg:#232435; --surface:#292a3c; --surface-2:#303148; --line:#3b3c52; --line-soft:#33344a;
+  --ink:#f4f3ef; --ink-2:#c6c3bc; --ink-3:#8c8e9b; --accent:#3ed4a0 !important; --accent-weak:#1c4433;
+}
+.mobile-radio :is(.titlebar,.footer,.widget-size-btn,.settings-open-btn,.tl-dots,.title-name) { display:none }
+.mobile-radio.waiting { background:var(--surface) }
+.mobile-radio.waiting :is(.hero,.player,.tab-panel) { display:none }
+.mobile-radio.waiting .content-wrap { position:static !important }
+.mobile-radio .tune-in-gate { gap:16px; padding:env(safe-area-inset-top) 0 calc(var(--nav-height) + max(0px, env(safe-area-inset-bottom) - 24px)) }
+.radio-mark { color:var(--accent); width:72px; height:72px; display:grid; place-items:center; border:1.5px solid color-mix(in srgb,currentColor 25%,transparent); border-radius:50% }
+.station-name { text-align:center; font-size:34px; letter-spacing:-.44px; font-weight:300 }
+.station-name div { margin-top:6px; font:500 16px var(--font-mono); letter-spacing:1.9px; color:var(--ink-3) }
+.mobile-radio .ti-btn { margin-top:4px; text-transform:none; background:var(--accent); color:var(--surface); font:600 17px var(--font-mono); letter-spacing:1.4px; padding:12px 28px }
+.radio-nav {
+  position:absolute; z-index:22; bottom:max(12px,calc(env(safe-area-inset-bottom) - 12px)); left:50%; transform:translateX(-50%);
+  display:flex; padding:3px; border:1px solid var(--line); border-radius:40px;
+  background:color-mix(in srgb,var(--surface) 86%,transparent); backdrop-filter:blur(22px);
+  box-shadow:0 3px 20px #0001;
+}
+.radio-nav button { border:0; background:none; display:grid; place-items:center; width:112px; height:60px; font:600 17px var(--font-sans); border-radius:32px; color:var(--ink); cursor:pointer; padding:4px }
+.radio-nav [aria-pressed=true] { color:var(--accent); background:color-mix(in srgb,var(--ink) 12%,transparent) }
+.mobile-radio.resting .radio-nav { display:none }
+.mobile-radio.expanded .hero {
+  flex:0 0 min(31%,calc(100% - 405px)); min-height:118px; padding:6px 0; background:var(--bg);
+  display:flex; flex-direction:column; justify-content:center; align-items:center; cursor:pointer; touch-action:manipulation; -webkit-user-select:none; user-select:none;
+}
+.mobile-radio .hero-status { font-size:17px; letter-spacing:.55px; margin-bottom:8px }
+.mobile-radio .hero-status > span + span { position:absolute; right:24px; top:24px; color:#30c95c; font-size:14px; letter-spacing:1px }
+.mobile-radio .hero-status .dot { background:currentColor; box-shadow:none }
+.mobile-radio.expanded .clock { font:100 min(20vw,10vh,80px)/1.12 var(--font-sans); font-variant-numeric:tabular-nums; letter-spacing:.035em; justify-content:center }
+.mobile-radio.expanded .clock .sec { font-size:26px }
+.mobile-radio .clock-sub { justify-content:center; font-weight:300; gap:6px }
+.mobile-radio :is(.clock-mood,.clock-sub .date) { display:none }
+.mobile-radio .hero:hover .clock-normal { opacity:1 }
+.mobile-radio .hero:hover .session-swap { opacity:0 }
+.mobile-radio.timer-face .hero .session-swap { opacity:1; background:var(--bg); text-align:center; padding:12px 28px }
+.mobile-radio.timer-face .hero :is(.clock-normal,.hero-status) { opacity:0 }
+.mobile-radio .content-wrap { min-width:0; background:var(--surface); padding-bottom:var(--nav-height) }
+.mobile-radio .player-top { flex-wrap:wrap }
+.mobile-radio .transport { flex:0 0 100%; justify-content:space-between; padding:0 max(0px,calc(50% - 80px)) }
+.mobile-radio .vol { position:absolute; right:18px; top:74px; padding:0 !important }
+.mobile-radio .vol > :is(svg,input) { display:none }
+.mobile-radio .progress { cursor:pointer; position:relative; overflow:visible }
+.mobile-radio .progress::after { content:""; position:absolute; inset:-8px 0 }
+.mobile-radio .chat { background:var(--bg) }
+.mobile-radio .chat-input-row { background:var(--surface); padding:10px 14px }
+.mobile-radio .chat-input-row input { min-width:0; font-size:19px }
+.mobile-radio .voice-btn { order:3 }
+.mobile-radio .tab-bar { overflow-x:auto }
+.mobile-radio .settings-panel { background:var(--bg) }
+.mobile-radio .settings-title { font:700 32px var(--font-sans); letter-spacing:-.8px; text-transform:none; color:var(--ink) }
+.mobile-radio .settings-header { padding:14px 16px; border:none }
+.mobile-radio .settings-back { display:none }
+.mobile-radio .settings-scroll { padding:10px 16px 100px; overflow-x:hidden }
+.mobile-radio .settings-row { min-height:48px }
+.mobile-radio .settings-row + .settings-row { border-top:1px solid var(--line-soft) }
+.mobile-radio .session-actions { display:flex; justify-content:space-between; padding:8px }
+.mobile-radio .settings-section { margin:24px 0 42px; background:var(--surface); border:0; border-radius:24px; padding:6px 16px; position:relative }
+.mobile-radio .settings-section-label { position:absolute; top:-26px; text-transform:none; font-size:17px; letter-spacing:.08em }
+.mobile-radio.in-settings .titlebar { display:flex; z-index:21; position:absolute; right:calc(12px + env(safe-area-inset-right)); border:0 }
+.mobile-radio.in-settings .titlebar { top:env(safe-area-inset-top) }
+.mobile-radio.in-settings .settings-header { margin-top:38px }
+.mobile-radio.in-settings .notif-panel { max-width:calc(100vw - 95px) }
+@media (orientation:landscape) {
+  .mobile-radio { --nav-height:0px; flex-direction:row }
+  .mobile-radio.expanded:not(.big-clock) .hero { flex-basis:40%; min-width:0; border:0 }
+  .mobile-radio.expanded .clock { font-size:min(8.5vw,92px) }
+  .mobile-radio.expanded .clock .sec { font-size:min(3vw,30px) }
+  .mobile-radio:not(.waiting) .content-wrap { overflow-y:auto; --left:0px }
+  .mobile-radio .vol { right:max(10px,var(--right)); top:auto; bottom:44px }
+  .mobile-radio .tab-panel { min-height:210px }
+  .radio-nav { top:env(safe-area-inset-top); left:env(safe-area-inset-left); bottom:auto; transform:none; background:none; box-shadow:none; border:0; backdrop-filter:none }
+  .radio-nav button { height:42px; width:44px; font-size:0; color:var(--ink-3) }
+  .radio-nav svg { width:18px }
+  .radio-nav [aria-pressed=true] { display:none }
+}
+@media (max-height:650px) and (orientation:portrait) {
+  .mobile-radio.expanded .clock { font-size:48px }
+  .mobile-radio.expanded:not(.big-clock) .hero { min-height:78px; flex-basis:78px }
+  .mobile-radio:not(.big-clock) .clock-sub { display:none }
+  .mobile-radio:not(.big-clock) .session-label { display:none }
+  .mobile-radio.expanded:not(.big-clock) .session-time { font-size:32px }
+  .mobile-radio:not(.big-clock) :is(.session-progress,.session-meta) { margin-top:2px }
+  .mobile-radio .player { gap:6px; padding-block:8px }
+  .mobile-radio .player-top { gap:5px }
+  .mobile-radio .hero-status > span + span { top:6px; right:8px }
+}
+.lyrics { display:flex; flex:1; flex-direction:column; min-height:0; background:var(--bg) }
+.lyric-tools { display:flex; align-items:center; justify-content:center; gap:5px; flex-wrap:wrap; padding:4px; min-height:40px; font:13px var(--font-sans); color:var(--ink-2) }
+.lyric-tools button { border:0; border-radius:14px; background:var(--surface-2); color:var(--ink); min-width:34px; height:32px; font:14px var(--font-mono) }
+.lyric-lines { position:relative; overflow:auto; flex:1; white-space:pre-line; text-align:center; font:500 19px/1.45 var(--font-sans); padding:0 14px; color:var(--ink-2) }
+.lyric-lines button { display:block; width:100%; color:inherit; font:inherit; background:none; border:none; padding:6px; cursor:pointer }
+.lyric-lines button[aria-current=true] { font-weight:700; color:var(--accent) }
+
+.mobile-radio .titlebar { z-index:21 }
+.mobile-radio.in-settings:has(.credentials-sheet) :is(.radio-nav,.titlebar) { display:none }
+
+/* Keep nested lists touch-scrollable without drawing a persistent edge stripe. */
+html:not(.electron), html:not(.electron) body, html:not(.electron) #root { overflow:hidden }
+.mobile-radio, .mobile-radio * { scrollbar-width:none }
+.mobile-radio::-webkit-scrollbar, .mobile-radio *::-webkit-scrollbar { display:none; width:0; height:0 }
+.mobile-radio .settings-panel:not(.open) { display:none }
+.mobile-radio .track-title { font-size:24px; font-weight:600 }
+.mobile-radio :is(.track-artist,.clock-sub,.msg,.q-title,.settings-row-label,.auth-name,.art-caption) { font-size:20px }
+.mobile-radio :is(.track-state,.progress-times,.q-idx,.q-dur,.msg .time,.session-label,.session-meta,.ctx-label) { font-size:15px; letter-spacing:.04em; color:var(--ink-2) }
+.mobile-radio :is(.tab-btn,.q-artist,.settings-row-sub,.auth-status,.settings-btn,.ctx-text,.art-fact) { font-size:17px; color:var(--ink-2) }
+.mobile-radio .tab-btn { padding:10px 8px; letter-spacing:.04em }
+.mobile-radio .tab-btn .count { font-size:15px }
+.mobile-radio .msg { line-height:1.4; overflow-wrap:anywhere }
+.mobile-radio .msg .bubble { min-width:0; max-width:86% }
+.mobile-radio .msg .time { display:none }
+.mobile-radio .settings-panel :is(input,select,textarea) { font-size:19px !important; min-width:0; max-width:100% }
+.mobile-radio .settings-row > div { min-width:0; overflow-wrap:anywhere }
+.mobile-radio .settings-row-sub { line-height:1.4; overflow-wrap:anywhere }
+.mobile-radio .settings-btn { min-height:36px }
+.location-settings form { display:flex; gap:8px; margin:4px 0 8px }
+.location-settings input { flex:1; text-align:left }
+.location-settings .settings-row-sub { margin-bottom:8px }
+.mobile-radio .track-feedback button { width:34px; height:36px }
+.mobile-radio .transport .tr-btn { width:38px; height:38px }
+.mobile-radio :is(.transport,.track-feedback) svg { width:17px; height:17px }
+@media (max-width:370px) {
+  .mobile-radio .tab-bar { padding-inline:4px; gap:0 }
+  .mobile-radio .tab-btn { font-size:16px; padding-inline:5px }
+  .mobile-radio .hero-status { font-size:15px }
+  .mobile-radio .hero-status > span + span { right:8px; top:6px }
+}
+@media (max-height:430px) and (orientation:landscape) {
+  .mobile-radio .player { gap:5px; padding-block:8px }
+  .mobile-radio .player-top { gap:4px }
+  .mobile-radio:not(.big-clock) .clock-sub { display:none }
+  .mobile-radio .vol { bottom:37px }
+  .mobile-radio .tab-bar { padding-top:0 }
+  .mobile-radio .tab-panel { min-height:200px }
+}
+.mobile-radio :is(.auth-status-text,.theme-pill button,.settings-chip,.settings-pill button) { font-size:16px }
+.mobile-radio .settings-section .settings-btn { font-size:16px !important }
+.mobile-radio .settings-pill { flex-wrap:wrap; max-width:100% }
+.mobile-radio .settings-row:has(.settings-pill) { flex-wrap:wrap }
+.mobile-radio .auth-info { min-width:0 }
+.mobile-radio .auth-row { flex-wrap:wrap }
+.mobile-radio .auth-status-text { letter-spacing:0; overflow-wrap:anywhere }
+.mobile-radio .theme-pill button { width:30px; height:28px }
+.mobile-radio .settings-header button { font-size:15px !important }
+.mobile-radio .settings-header { gap:4px }
+
+
+.mobile-radio.expanded.big-clock { flex-direction:column; user-select:none; -webkit-user-select:none }
+.mobile-radio.expanded.big-clock .hero { flex:1 1 auto; border:0; min-height:0 }
+.mobile-radio.big-clock .content-wrap { display:none !important }
+.mobile-radio.expanded.big-clock .clock { font-size:min(23vw,34dvh) }
+.mobile-radio.expanded.big-clock .clock .sec { font-size:min(7vw,10dvh) }
+.mobile-radio.big-clock:has(.clock-playing) .clock-sub { display:none }
+.clock-playing {
+  flex:none; width:100%; padding:0 max(2%,var(--right)) 5dvh max(2%,var(--left)); border:0; background:none; color:var(--ink);
+  font:600 clamp(24px,7dvh,36px)/1.22 var(--font-sans);
+}
+.clock-playing span { display:block; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+.clock-playing .clock-line { margin-top:8px; min-height:1.22em; color:var(--accent); font-size:1.12em; font-weight:500 }
+.clock-hint { margin:0 0 10px; font:18px/1.35 var(--font-sans); color:var(--ink-2) }
+.mobile-radio .settings-row input[type=checkbox] { width:22px; height:22px; accent-color:var(--accent) }
+@media (orientation:portrait) {
+  .mobile-radio.big-clock .hero { padding-top:var(--nav-height) }
+  .clock-playing span:first-child { -webkit-line-clamp:3 }
+  .clock-playing { padding-bottom:calc(9dvh + var(--nav-height)); font-size:25px }
+}
+
+.mobile-radio .lyric-lines { font-size:26px; line-height:1.35 }
+.mobile-radio .lyric-tools { font-size:17px; flex-shrink:0 }
+.mobile-radio .lyric-tools button { font-size:17px; min-width:38px; height:38px }
+.mobile-radio .track-title, .clock-playing span {
+  display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2;
+  white-space:normal; overflow-wrap:anywhere;
+}
+.mobile-radio .track-state { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+@media (orientation:portrait) { .mobile-radio .vol { top:auto; bottom:44px } }
+.mobile-radio .settings-row-label { min-width:0; overflow-wrap:anywhere }
+.mobile-radio .settings-section p { font-size:17px !important }
+.mobile-radio .settings-header { flex-wrap:wrap }
+.mobile-radio .session-actions { flex-wrap:wrap; gap:6px }
+@media (orientation:landscape) {
+  .mobile-radio .hero-status > span + span { top:12px; right:max(14px,var(--right)) }
+  .mobile-radio:not(.big-clock) .hero-status { font-size:clamp(14px,2vw,17px); letter-spacing:0 }
+}
+@media (orientation:portrait) and (max-height:760px) {
+  .mobile-radio:not(.waiting) .content-wrap { overflow-y:auto }
+  .mobile-radio .tab-panel { min-height:210px }
+  .mobile-radio .hero-status > span + span { top:6px; right:8px }
+  .mobile-radio.expanded:not(.big-clock) .clock { font-size:clamp(44px,8vh,60px) }
+  .mobile-radio:not(.big-clock) .hero-status > span + span { font-size:0 }
+  .mobile-radio:not(.waiting,.big-clock) .content-wrap { margin-bottom:var(--nav-height); padding-bottom:0 }
+}
+.mobile-radio .transport:has([data-blocked=true]) { justify-content:center; gap:10px; padding:0 }
+.mobile-radio .transport .play[data-blocked=true] {
+  display:flex; justify-content:center; align-items:center; gap:8px;
+  width:148px; height:44px; border-radius:22px; font:600 18px var(--font-sans);
+  background:var(--accent); color:var(--bg);
+}
+
+/* Keep every panel edge to edge. Only inset the elements a cutout could obscure. */
+.mobile-radio :is(.player,.tab-bar,.lyric-lines,.chat-input-row,.chat-scroll,.queue-list),
+.mobile-radio.expanded .hero {
+  padding-inline:max(16px,var(--left)) max(16px,var(--right));
+}
+.mobile-radio .hero .session-swap { padding-inline:max(28px,var(--left)) max(28px,var(--right)) }
+
+.mobile-radio .hero-status > span:first-child {
+  align-items:center; white-space:nowrap; font:500 17px/1.25 var(--font-sans);
+  color:var(--ink-2); letter-spacing:.01em;
+}
+.mobile-radio .clock-weather { opacity:1 !important }
+.mobile-radio .clock-weather svg { width:1em; height:1em }
+.mobile-radio.big-clock .hero-status > span:first-child {
+  font-size:clamp(22px,3.6vw,44px); color:var(--ink);
+}
+@media (orientation:portrait) and (max-width:450px) {
+  .mobile-radio.big-clock .clock-year { display:none }
+}
+@media (orientation:landscape) {
+  .mobile-radio:not(.big-clock) .clock-year { display:none }
+  .mobile-radio:not(.big-clock) .hero-status > span:first-child { font-size:clamp(17px,2.35vw,30px) }
+  .mobile-radio.big-clock .clock-weather { gap:6px !important }
+  .mobile-radio:not(.big-clock) .hero { --right:0px }
+  .mobile-radio.expanded:not(.big-clock) .hero { padding-right:8px }
+  .mobile-radio .hero .clock-sub { text-align:center }
+  .mobile-radio.expanded:not(.big-clock) .session-time { font-size:6vw }
+  .mobile-radio .session-meta { flex-wrap:wrap; justify-content:center; gap:8px }
+  .mobile-radio .clock-playing { text-wrap:balance }
+  .mobile-radio .clock-playing .clock-line { -webkit-line-clamp:1 }
+  .mobile-radio.big-clock .hero-status > span:first-child { font-size:clamp(24px,4vw,44px) }
+}
+@media (orientation:landscape) and (max-width:680px) {
+  .mobile-radio:not(.big-clock) .clock-weekday { display:none }
+  .mobile-radio.expanded:not(.big-clock) .clock { font-size:7.6vw }
+  .mobile-radio .track-title { -webkit-line-clamp:1 }
+  .mobile-radio .track-feedback { gap:0 }
+  .mobile-radio .tab-bar { padding-left:4px; gap:0 }
+  .mobile-radio .tab-btn { padding-inline:6px }
+  .mobile-radio .clock-playing { font-size:23px }
+}
+.lyrics, .clock-line { --lyric-green:#00764d }
+[data-theme=dark] :is(.lyrics,.clock-line) { --lyric-green:#41e69f }
+.lyric-lines button[aria-current=true], .clock-playing .clock-line { color:var(--lyric-green) }
+.lyric-progress { font-weight:inherit; color:var(--ink) }
+.lyric-word {
+  color:transparent;
+  -webkit-text-fill-color:transparent;
+  background:linear-gradient(90deg,var(--lyric-green) var(--sung,0%),var(--ink) var(--sung,0%));
+  -webkit-background-clip:text;
+  background-clip:text;
+}
+@media (forced-colors:active) {
+  .lyric-word { color:inherit; -webkit-text-fill-color:currentColor; background:none }
+}
+.location-settings select { max-width:52%; font:inherit; font-size:17px; color:var(--ink); background:var(--surface-2); padding:8px; border:none; border-radius:9px }
+.location-settings .listening-status { color:var(--accent); margin:0 0 14px }
+.location-settings .saved-places { border-block:1px solid var(--line); padding-top:12px; margin-bottom:16px }

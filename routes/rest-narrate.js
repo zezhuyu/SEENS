@@ -1,3 +1,5 @@
+import { storyNarration } from '../src/break-story.js';
+import { galleryNarration } from '../src/break-gallery.js';
 import express from 'express';
 import { synthesize } from '../src/tts.js';
 
@@ -6,6 +8,13 @@ const router = express.Router();
 router.post('/', async (req, res) => {
   const { piece, nowPlaying } = req.body;
   if (!piece?.title) return res.status(400).json({ error: 'piece required' });
+
+  if (piece.gallery || piece.cat === 'Story') {
+    const say = piece.gallery ? galleryNarration(piece.title) : storyNarration(piece);
+    if (!say || say.length > 3000) return res.status(400).json({error:'Invalid break narration'});
+    const voice = await synthesize(say).catch(() => null);
+    return res.json({say, url:voice?.url ?? null});
+  }
 
   const key = process.env.OPENAI_API_KEY;
   if (!key) return res.status(500).json({ error: 'OPENAI_API_KEY not set' });

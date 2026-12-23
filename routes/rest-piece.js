@@ -1,4 +1,6 @@
 import express from 'express';
+import { summarizeArticle } from '../src/break-story.js';
+import { pickGalleryPiece } from '../src/break-gallery.js';
 import https from 'https';
 import { readUserFile } from '../src/paths.js';
 import { recordRestPiece, getRecentRestPieces } from '../src/state.js';
@@ -323,7 +325,8 @@ async function fetchWikiImageSearch(query) {
 async function fetchHNStories(queries) {
   const seen = new Set();
   const stories = [];
-  for (const q of queries.slice(0, 4)) {
+  const start = Math.floor(Math.random()*queries.length);
+  for (const q of [...queries.slice(start),...queries.slice(0,start)].slice(0,4)) {
     try {
       const params = new URLSearchParams({
         query: q, tags: 'story', hitsPerPage: '6', numericFilters: 'points>10',
@@ -335,14 +338,11 @@ async function fetchHNStories(queries) {
       if (!res.ok) continue;
       const data = await res.json();
       for (const hit of (data.hits ?? [])) {
-        if (!hit.objectID || seen.has(hit.objectID)) continue;
-        seen.add(hit.objectID);
+        if (!hit.objectID || !hit.url || seen.has(hit.url)) continue;
+        seen.add(hit.url);
         stories.push({
           title:  hit.title ?? '',
-          url:    hit.url ?? `https://news.ycombinator.com/item?id=${hit.objectID}`,
-          author: hit.author ?? '',
-          points: hit.points ?? 0,
-          date:   hit.created_at?.slice(0, 10) ?? '',
+          url:    hit.url,
         });
       }
     } catch { /* network issues — skip this query */ }
@@ -383,13 +383,47 @@ async function fetchNASAImage(query) {
   return null;
 }
 
+// Prepare an occasional article while the listener views the fourth work.
+let pendingArticle;
+let readyArticle;
+function prepareArticle(recent) {
+  if (!pendingArticle) {
+    const topics = parseStoryTopics(readUserFile('story-interests.md'));
+    pendingArticle = fetchHNStories(topics)
+      .then(hits => summarizeArticle(hits,recent))
+      .then(piece => readyArticle = piece)
+      .catch(err => { console.warn('[RestPiece] Article unavailable',err.code ?? 'no result'); return null; })
+      .finally(() => { pendingArticle = null; });
+  }
+  return pendingArticle;
+}
+
 router.get('/', async (req, res) => {
   console.log(`[RestPiece] request — nowTitle=${req.query.nowTitle ?? 'none'} cat=${req.query.cat ?? 'auto'}`);
-  const key = process.env.OPENAI_API_KEY;
-  if (!key) return res.status(500).json({ error: 'OPENAI_API_KEY not set' });
-
   const requestedCat = req.query.cat;
   const validCat = ALL_CATS.includes(requestedCat) ? requestedCat : null;
+
+  const recentPieces = getRecentRestPieces();
+  const visual = p => p.cat === 'Painting' || p.cat === 'Photograph';
+  const due = recentPieces.length >= 4 && recentPieces.slice(-4).every(visual);
+  if (validCat === 'Story' || (!validCat && due && readyArticle)) {
+    const piece = readyArticle || await prepareArticle(recentPieces);
+    readyArticle = null;
+    if (!piece) return res.status(503).json({error:'No readable article available.'});
+    recordRestPiece(piece);
+    return res.json(piece);
+  }
+  if (!validCat || validCat === 'Painting' || validCat === 'Photograph') {
+    const piece = pickGalleryPiece(recentPieces,validCat);
+    if (!validCat && !readyArticle && recentPieces.length >= 3 && recentPieces.slice(-3).every(visual)) {
+      void prepareArticle([...recentPieces,piece]);
+    }
+    recordRestPiece(piece);
+    return res.json(piece);
+  }
+
+  const key = process.env.OPENAI_API_KEY;
+  if (!key) return res.status(500).json({ error: 'OPENAI_API_KEY not set' });
 
   // nowPlaying context: passed from iOS when the user manually triggers a rest break
   const nowTitle  = req.query.nowTitle  || (req.body && req.body.nowPlaying?.title);
@@ -407,7 +441,6 @@ router.get('/', async (req, res) => {
   const selectedCat = picker.cat;
   const pluginCtx = pluginSystemContext();
 
-  const recentPieces = getRecentRestPieces();
   const recentSection = recentPieces.length
     ? `\n\nDo NOT repeat any of these recently shown works — pick something entirely different:\n${recentPieces.map(p => `- "${p.title}"${p.artist ? ` by ${p.artist}` : ''} [${p.cat}]`).join('\n')}`
     : '';
@@ -421,27 +454,10 @@ router.get('/', async (req, res) => {
   const pluginSection = pluginCtx ? `\n\n${pluginCtx}` : '';
   const wikiPluginSection = `\n\nIf a personal wiki plugin is available in the plugin list above, use it for sentence-level snippets and let the plugin tell you where its wiki index or notes live. Do not assume a local file path or invent a wiki source.`;
 
-  const isStoryMode = selectedCat === 'Story';
   const isAudioOrQuoteMode = ['Quote', 'Podcast', 'Music', 'White Noise'].includes(selectedCat);
-  const isArtMode = !isStoryMode && !isAudioOrQuoteMode;
-
-  // For Story category: fetch real HN stories as context
-  let hnContext = '';
-  if (isStoryMode) {
-    const stories = await fetchHNStories(storyTopics);
-    if (stories.length > 0) {
-      hnContext = '\n\n<fetched_stories>\n' +
-        stories.slice(0, 15).map((s, i) =>
-          `${i + 1}. "${s.title}" by ${s.author} (${s.date}, ${s.points} pts)\n   URL: ${s.url}`
-        ).join('\n') +
-        '\n</fetched_stories>';
-    }
-  }
-
+  const isArtMode = !isAudioOrQuoteMode;
   try {
-    const userMessage = isStoryMode && hnContext
-      ? `Here are recently fetched stories:\n${hnContext}\n\nPick the single most compelling one for my rest break.`
-      : isAudioOrQuoteMode
+    const userMessage = isAudioOrQuoteMode
         ? `Recommend one rest-time item that follows the picker-selected mode: ${selectedCat}. Prefer a real quote or sentence snippet from a wiki-like source or connected plugin when the mode is Quote. Prefer a playable recommendation from a connected plugin or music service when the mode is Podcast, Music, or White Noise. If a plugin can supply the content, use it.`
         : 'Recommend one work for my rest break.';
 
@@ -461,16 +477,6 @@ Return JSON with exactly these fields:
 - wikiTitle: the exact English Wikipedia article title for this specific work (e.g. "Afghan Girl (photograph)", "Blade Runner", "The Waste Land", "Beef Wellington", "Pillars of Creation") — for the work itself, not the artist. Required for all categories except Story. Omit for Story.
 - searchQuery: (Music only) ideal YouTube Music search string — omit for all other categories
 
-Story category guidance:
-- cat must be "Story"
-- title: the story's headline from the fetched list
-- artist: the author's username or name from the fetched list
-- year: the publication year from the fetched list
-- source: "Hacker News" (or the original publication if the URL is not HN)
-- caption: 2-3 sentences on what this story is about and why it's worth reading — be specific about what the person built or discovered
-- story: 3-4 sentence narrative about the human behind it — their motivation, what surprised them, a concrete detail that makes it real
-- fact: one surprising thing about the project, the numbers, or the outcome
-
 Photograph source guidance — draw specifically from:
 - National Geographic iconic photographs (wildlife, human interest, documentary)
 - NASA archives: Hubble images, Apollo mission photos, Mars rover shots, James Webb deep-field images
@@ -485,25 +491,6 @@ Guidelines:
 - Vary era, geography, gender of artist / culture of origin
 - Be specific — name movements, techniques, ingredients, real details
 - No emoji, no bullet points`
-      : isStoryMode
-        ? `You curate one Story rest break. Use the user's story interests to find a relevant Hacker News story or other story-like rest item. The story topics are:\n${storyTopics.join('\n') || '(none)'}${prefsSection}${pickerSection}${recentSection}${pluginSection}
-
-Return JSON with exactly these fields:
-- cat: Story
-- title: the story headline or rest-story title
-- artist: the author / creator / speaker
-- year: the publication year if known
-- source: the publication or source
-- caption: 2-3 sentences about why it fits the user's interests
-- fact: one surprising fact
-- story: 3-4 sentence narrative
-- url: a source URL if available
-- audioUrl: if the story is actually an audio story or podcast, include the playable URL
-- pluginCall: object with { plugin, endpoint, params } if a connected plugin should fetch it; otherwise null
-
-Rules:
-- Prefer fetched Hacker News stories when available.
-- Do not invent URLs.`
         : `You curate one rest-time recommendation for a focused person. Use the user's break piece preferences to decide whether to return a quote, podcast, music, white-noise, or a cultural work. The personal wiki is usually sentence-based, so quote the sentence or a short snippet directly — do not turn it into an art/object description. When the user asks for a quote, prefer a real sentence or short snippet from a wiki-like source or a connected plugin. Keep quote mode text-first — do not default to pictures or art objects. When the user asks for audio, prefer a connected plugin or music service that can supply playable audio.${audioDirectiveSection}${prefsSection}${wikiPluginSection}${pickerSection}${recentSection}${pluginSection}
 
 Return JSON with exactly these fields:
@@ -536,7 +523,7 @@ Rules:
         { role: 'system', content: systemPrompt },
         { role: 'user', content: userMessage },
       ],
-      max_tokens: isStoryMode ? 700 : 650,
+      max_tokens: 650,
       temperature: 1.05,
     }, 45000);
 
@@ -553,7 +540,7 @@ Rules:
     if (!piece || typeof piece !== 'object') throw new Error('AI returned invalid JSON');
     if (piece.kind && !piece.cat) piece.cat = piece.kind;
     piece.cat = normalizeRestCat(piece.cat ?? selectedCat ?? 'Painting');
-    if (!validCat && selectedCat && piece.cat !== selectedCat) piece.cat = selectedCat;
+    if (piece.cat === 'Story') piece.cat = selectedCat;
     if (!CATEGORY_GRADIENTS[piece.cat]) piece.cat = selectedCat ?? 'Painting';
     const gradient = CATEGORY_GRADIENTS[piece.cat] ?? CATEGORY_GRADIENTS.Painting;
 

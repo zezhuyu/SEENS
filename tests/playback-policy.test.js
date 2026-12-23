@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { resolveQueueIntent } from '../src/playback-policy.js';
+import { resolveQueueIntent, playbackCommand, allowDjSpeech } from '../src/playback-policy.js';
 import { isAcceptedTuneIn } from '../src/tune-in-policy.js';
 import { buildCachedRerankerSessionWithFallback } from '../src/fast-dj-prompt.js';
 
@@ -55,4 +55,22 @@ test('Tune In accepts only its one-use session-start token', () => {
   assert.equal(isAcceptedTuneIn({ requestId: null, pendingRequestId: '__unpaired__' }), true);
   assert.equal(isAcceptedTuneIn({ requestId: 'b', pendingRequestId: 'a' }), false);
   assert.equal(isAcceptedTuneIn({ requestId: null, pendingRequestId: '' }), false);
+});
+
+test('navigation commands bypass recommendations without hijacking song requests',()=>{
+  for (const input of ['Play next','Play next song','Next track!','skip','Skip to the next song','Please play next.', '下一首']) {
+    assert.equal(playbackCommand(input),'next',input);
+  }
+  for (const input of ['Play previous','Previous song','Go back to the previous track','上一首歌']) {
+    assert.equal(playbackCommand(input),'previous',input);
+  }
+  for (const input of ['Play Drunk Dialling next','Play Next to Me','What is next?','add the next song to my playlist']) {
+    assert.equal(playbackCommand(input),null,input);
+  }
+});
+
+test('chat is silent while Tune In keeps its opening',()=>{
+  assert.equal(allowDjSpeech('user-chat',false),false);
+  assert.equal(allowDjSpeech('auto-refill',false),false);
+  assert.equal(allowDjSpeech('user-chat',true),true);
 });

@@ -115,8 +115,7 @@ export class RadioPlayer {
       log('AUDIO ERR', `code=${this.audio.error?.code} src=${this.audio.src}`);
       // Don't auto-skip if we're waiting for the user to tap play first
       if (this.waitingForInteraction) return;
-      log('AUDIO ERR', 'auto-skipping');
-      setTimeout(() => this.skipNext(), 1500);
+      this.retryPlayback();
     });
 
     this.$('chat-input').addEventListener('keydown', e => {
@@ -129,36 +128,15 @@ export class RadioPlayer {
       this.audio.volume = parseInt(this.$('volume-slider').value) / 100;
       this.ttsPlaying = false;
       this.playNextTTS();
-      if (this._coldStartTrack) {
-        const track = this._coldStartTrack;
-        this._coldStartTrack = null;
-        this.audio.pause();
-        // Advance server queue pointer and get upNext for display
-        fetch('/api/next', { method: 'POST' })
-          .then(r => r.json())
-          .then(({ upNext }) => this.updateUpNext(upNext))
-          .catch(() => {});
-        this.playTrack(track);
-      } else if (this._skipAfterTTS) {
-        this._skipAfterTTS = false;
-        this.skipNext();
-      }
+      if (this.ttsPlaying) return;
+      if (this._coldStartTrack || this._skipAfterTTS) this.skipNext();
     });
     this.ttsAudio.addEventListener('error', () => {
       const log = window.dbg ?? console.error;
       log('TTS ERR', `code=${this.ttsAudio.error?.code}`);
       this.ttsPlaying = false;
       this.audio.volume = parseInt(this.$('volume-slider').value) / 100;
-      // If TTS fails mid-cold-start, still play the queued track so music isn't silently lost
-      if (this._coldStartTrack) {
-        const track = this._coldStartTrack;
-        this._coldStartTrack = null;
-        fetch('/api/next', { method: 'POST' })
-          .then(r => r.json())
-          .then(({ upNext }) => this.updateUpNext(upNext))
-          .catch(() => {});
-        this.playTrack(track);
-      }
+      if (this._coldStartTrack || this._skipAfterTTS) this.skipNext();
     });
   }
 
@@ -192,8 +170,27 @@ export class RadioPlayer {
   }
 
   // Start audio playback for a track
+  async retryPlayback(manual = false) {
+    const failed = this.playbackTrack;
+    if (!failed || this.retrying === failed || this.moving) return;
+    this.retrying = failed;
+    this.setPlaying(false);
+    const retry = await window.alternateRecording(manual ? {...failed,retried:false} : failed);
+    if (this.retrying === failed) this.retrying = null;
+    if (this.playbackTrack !== failed || this.moving || !this.started) return;
+    if (retry) this.playTrack(retry);
+    else if (manual && (failed.streamUrl || failed.previewUrl)) this.playTrack({...failed,retried:true});
+    else this.$('dj-text').textContent = 'Couldn’t load this song. Press Play to retry or Next to skip.';
+  }
+
   playTrack(track) {
+    this.playbackTrack = track;
     this.showTrackInfo(track);
+    this.playingSong = {
+      title: track.resolvedTitle ?? track.title,
+      artist: track.resolvedArtist ?? track.artist,
+      videoId: track.videoId ?? track.video_id,
+    };
     this.introFired = false;          // reset so next intro can fire near end of this track
     this.transitionRequested = false; // reset so transition will be triggered for this track
     const log = window.dbg ?? console.log;
@@ -201,14 +198,21 @@ export class RadioPlayer {
     const src = track.streamUrl ?? track.previewUrl ?? null;
     log('playTrack', `"${track.resolvedTitle ?? track.title}" streamUrl=${track.streamUrl ?? 'null'} previewUrl=${track.previewUrl ?? 'null'}`);
 
+    this.waitingForInteraction = false;
     if (!src) {
-      log('playTrack', 'NO audio source — skipping to next');
-      setTimeout(() => this.skipNext(), 1500);
+      this.audio.pause();
+      this.audio.removeAttribute('src');
+      this.audio.load();
+      queueMicrotask(() => {
+        if (this.playbackTrack === track) this.retryPlayback();
+      });
       return;
     }
 
     log('playTrack', `loading src: ${src}`);
-    this.audio.src = src;
+    // A phone can have a different public IP from the Mac that resolved the CDN URL.
+    this.audio.src = !window.__electron__?.isElectron && /^\/api\/stream\/[\w-]{11}$/.test(src)
+      ? src + '?proxy=1' : src;
     this.audio.volume = parseInt(this.$('volume-slider').value) / 100;
     this.audio.load();
     this.waitingForInteraction = false;
@@ -247,6 +251,7 @@ export class RadioPlayer {
 
     const intent = msg.playIntent ?? (userAsked ? 'now' : 'end');
 
+    if (userAsked && !msg.firstTrack && !msg.ttsUrl && !msg.ttsPending) return;
     if (audioActive && !userAsked) {
       // Auto-scheduled / transition — hold TTS until near end of current track
       if (msg.ttsUrl) {
@@ -304,8 +309,8 @@ export class RadioPlayer {
         this.enqueueTTS(msg.ttsUrl);
       } else if (msg.ttsUrl) {
         this.enqueueTTS(msg.ttsUrl);
-      } else if (msg.firstTrack) {
-        this.playTrack(msg.firstTrack);
+      } else if (msg.firstTrack && intent === 'now') {
+        this.skipNext();
       }
     }
 
@@ -371,7 +376,7 @@ export class RadioPlayer {
   onCommand(action) {
     if (action === 'pause') this.pause();
     else if (action === 'resume') this.play();
-    else if (action === 'next') this.skipNext();
+    else if (this.started && (action === 'next' || action === 'previous')) this.skipNext(action);
   }
 
   enqueueTTS(url) {
@@ -392,17 +397,16 @@ export class RadioPlayer {
       log('TTS ERR', e.message);
       this.ttsPlaying = false;
       this.audio.volume = parseInt(this.$('volume-slider').value) / 100;
+      if (this._skipAfterTTS) this.skipNext();
     });
   }
 
   togglePlay() { this.isPlaying ? this.pause() : this.play(); }
   play() {
-    if (this.audio.src) {
-      this.audio.play().catch(() => {});
-    } else {
-      // Nothing loaded yet — pull the next track from the server queue
-      this.skipNext();
-    }
+    if (this.moving || this._coldStartTrack) return;
+    this.waitingForInteraction = false;
+    return window.resumeSelection(this.audio,this.playbackTrack,()=>this.retryPlayback(true),
+      ()=>this.showPlayPrompt(this.playbackTrack));
   }
   pause() { this.audio.pause(); }
 
@@ -435,15 +439,15 @@ export class RadioPlayer {
 
     const remaining = dur - cur;
 
-    // Request a DJ transition intro at ~30s remaining (gives AI + TTS time to generate)
-    if (!this.transitionRequested && !this.pendingIntroTTS && remaining <= 30 && dur > 40) {
+    // Request a DJ transition intro at up to 55s remaining (gives AI + TTS time to generate)
+    if (!this.transitionRequested && !this.pendingIntroTTS && remaining <= Math.min(55,dur * 0.6) && dur > 40) {
       this.transitionRequested = true;
       const log = window.dbg ?? console.log;
       log('DJ', `requesting transition at ${remaining.toFixed(0)}s remaining`);
       fetch('/api/transition', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ clientId: window.__seensClientId }),
+        body: JSON.stringify({ clientId: window.__seensClientId, previous: this.playingSong }),
       }).catch(() => {});
     }
 
@@ -457,7 +461,13 @@ export class RadioPlayer {
     }
   }
 
-  async skipNext() {
+  async skipNext(command = null) {
+    if (this.moving) return;
+    this.moving = true;
+    const wasPlaying = !this.audio.paused;
+    this.ttsQueue = [];
+    this.ttsPlaying = false;
+    this.ttsAudio.pause();
     this.audio.pause();
     this.stopProgressPoll();
     this.introFired = false;
@@ -466,12 +476,20 @@ export class RadioPlayer {
     this._coldStartTrack = null;
     this._skipAfterTTS = false;
     try {
-      const res = await fetch('/api/next', { method: 'POST' });
-      const { track, upNext } = await res.json();
+      const res = await fetch('/api/next', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({command})});
+      const {track,upNext,intro,message} = await res.json();
       this.updateUpNext(upNext);
-      if (track) this.playTrack(track);
-      else this.setPlaying(false);
+      if (!track) {
+        if (command) this.$('dj-text').textContent = message;
+        if (command && wasPlaying) this.audio.play().catch(()=>{});
+        else this.setPlaying(false);
+        return;
+      }
+      this.playTrack(track);
+      if (intro?.say) this.$('dj-text').textContent = intro.say;
+      if (intro?.ttsUrl) this.enqueueTTS(intro.ttsUrl);
     } catch (err) { console.error(err); }
+    finally { this.moving = false; }
   }
 
   updateUpNext(upNext) {
@@ -483,7 +501,8 @@ export class RadioPlayer {
   async onTrackEnded() {
     this.setPlaying(false);
     this.stopProgressPoll();
-    await this.skipNext();
+    if (this.ttsPlaying) this._skipAfterTTS = true;
+    else await this.skipNext();
   }
 
   async sendChat() {

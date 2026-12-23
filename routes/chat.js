@@ -17,7 +17,7 @@ router.post('/', async (req, res) => {
   if (!clientId) broadcast('user-message', { text: message });
 
   try {
-    const result = await handleInput(message, 'user-chat', { clientId, requestId, recordUserMessage: !internal });
+    const result = await handleInput(message, 'user-chat', { clientId, requestId, recordUserMessage: !internal, playingVideoId: req.body.playingVideoId });
     if (result.duplicateTuneIn) {
       console.warn(`[Chat] duplicate Tune In suppressed clientId=${clientId ?? 'unknown'} requestId=${requestId ?? 'unknown'}`);
       return res.json({ ok: true, ignored: true, reason: 'active-session' });

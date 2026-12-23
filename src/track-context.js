@@ -1,9 +1,3 @@
-/**
- * Fetches background context for a track (song + artist) from Wikipedia.
- * Used to give the DJ factual material for introductions and transitions.
- * All calls are fire-and-forget with short timeouts — never blocks playback.
- */
-
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 
@@ -31,126 +25,55 @@ async function fetchWikipediaJson(url) {
   return Promise.race([nativeFetch, localCurl]);
 }
 
-export function wikipediaFactFromContext(context, maxWords = 24) {
-  if (!context) return null;
-  const blocks = context.split(/\n\n+/);
-  const preferred = blocks.find(block => block.startsWith('SONG ')) ?? blocks[0];
-  const summary = preferred?.slice(preferred.indexOf(':') + 1).trim();
-  if (!summary) return null;
-  const sentence = summary.match(/^.*?[.!?](?=\s|$)/)?.[0] ?? summary;
-  const words = sentence.split(/\s+/);
-  const clipped = words.length > maxWords
-    ? `${words.slice(0, maxWords).join(' ').replace(/[,:;]$/, '')}…`
-    : sentence;
-  return clipped;
+const complete = text => typeof text === 'string' && text.length <= 320 &&
+  /[.!?。！？]["'”’」]?$/u.test(text) && !/…|\.\.\.|https?:|Wikipedia notes/i.test(text);
+const normalize = text => text.toLowerCase().replace(/[’‘]/g, "'").replace(/\s+/g, ' ').trim();
+const includes = (text, name) => normalize(text).includes(normalize(name));
+
+export function namesTrack(text, {title,artist}) {
+  return includes(text,title) && (!artist || includes(text,artist));
 }
 
-export function appendWikipediaFact(say, context) {
-  const fact = wikipediaFactFromContext(context);
-  if (!fact || String(say ?? '').toLowerCase().includes(fact.toLowerCase())) {
-    return { say: String(say ?? ''), changed: false };
+export function hasCommentary(text, track, previous = null) {
+  if (!complete(text) || !namesTrack(text,track)) return false;
+  const extra = normalize(text).replace(normalize(track.title),'').replace(normalize(track.artist || ''),'')
+    .replace(normalize(previous?.title || ''),'').replace(normalize(previous?.artist || ''),'')
+    .replace(/\b(here's|here is|first up|up next|by|with|is|playing|now|that was|coming up|you just heard)\b/g,'').replace(/[^\p{L}\p{N}]/gu,'');
+  return extra.length >= 12;
+}
+
+export function songDetail({title,artist}, summary) {
+  if (!title || !artist || !summary) return null;
+  const [lead,...rest] = summary.trim().split(/(?<=[.!?])\s+(?=[A-Z"“])/);
+  if (!includes(lead,title) || !includes(lead,artist) || !/\b(song|single|track|recording)\b/i.test(lead)) return null;
+  return [...rest,lead].find(line => complete(line) && line.split(/\s+/).length <= 32 &&
+    /\b(written|wrote|inspired|recorded|produced|composed|features|inspiration|lyrics)\b/i.test(line)) ?? null;
+}
+
+// Only a song article can supplement a cold start. Never look up a bare artist name.
+export async function fetchSongDetail(track) {
+  if (!track.title || !track.artist) return null;
+  const page = encodeURIComponent(track.title.trim() + ' (song)');
+  const data = await fetchWikipediaJson('https://en.wikipedia.org/api/rest_v1/page/summary/' + page);
+  return songDetail(track,data?.extract);
+}
+
+export function spokenIntro(track, story, detail = null, draft = null) {
+  const {title,artist} = track;
+  const opening = 'Here’s ' + title + (artist ? ' by ' + artist : '') + '.';
+  if (story?.id && story.id === track.videoId && story.title === title && story.artist === artist && (story.songUrl || story.videoUrl)) {
+    if (hasCommentary(story.intro,track)) return story.intro;
+    if (story.songUrl && complete(story.song)) detail = story.song;
+    else if (complete(story.reading)) detail = story.reading;
+    else if (story.videoUrl && complete(story.video) && !/auto-generated|provided to youtube/i.test(story.video)) detail = story.video;
   }
-  return {
-    say: `${String(say ?? '').trim()} Wikipedia notes: ${fact}`.trim(),
-    changed: true,
-  };
-}
-
-async function wikiPageSummary(pageTitle) {
-  if (!pageTitle?.trim()) return null;
-  const data = await fetchWikipediaJson(
-    `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(pageTitle.trim())}`,
-  );
-  return data?.extract?.trim() || null;
-}
-
-async function wikiSearchFirst(query) {
-  if (!query?.trim()) return null;
-  const params = new URLSearchParams({
-    action: 'query', format: 'json', origin: '*',
-    list: 'search', srsearch: query.trim(), srlimit: '3', srinfo: '', srprop: '',
-  });
-  const data = await fetchWikipediaJson(`https://en.wikipedia.org/w/api.php?${params}`);
-  const firstTitle = data?.query?.search?.[0]?.title;
-  return firstTitle ? wikiPageSummary(firstTitle) : null;
-}
-
-/** Trim extract to a max length, cutting at sentence boundary. */
-function trimExtract(text, maxLen) {
-  if (!text) return null;
-  text = text.trim();
-  if (text.length <= maxLen) return text;
-  const cut = text.slice(0, maxLen);
-  const dot = cut.lastIndexOf('. ');
-  return dot > maxLen * 0.5 ? cut.slice(0, dot + 1) : cut + '…';
-}
-
-function artistMatchesSummary(summary, artist) {
-  if (!summary || !artist) return true;
-  const tokens = artist.toLowerCase().match(/[\p{L}\p{N}]+/gu)
-    ?.filter(token => token.length > 2 && !['the', 'and', 'band'].includes(token)) ?? [];
-  if (!tokens.length) return true;
-  const haystack = summary.toLowerCase();
-  return tokens.every(token => haystack.includes(token));
-}
-
-function formatTrackContext(title, artist, rawSongInfo, rawArtistInfo) {
-  const songInfo = artistMatchesSummary(rawSongInfo, artist) ? rawSongInfo : null;
-  const artistInfo = artistMatchesSummary(rawArtistInfo, artist) ? rawArtistInfo : null;
-  if (!songInfo && !artistInfo) return null;
-
-  const parts = [];
-  if (songInfo) parts.push(`SONG "${title}": ${trimExtract(songInfo, 500)}`);
-  if (artistInfo) parts.push(`ARTIST "${artist}": ${trimExtract(artistInfo, 400)}`);
-  return parts.join('\n\n');
-}
-
-/**
- * One-round-trip Wikipedia lookup used to choose among cached reranker picks.
- * It intentionally avoids search fallbacks so several candidates can be
- * checked in parallel without turning startup into a serial research pass.
- */
-export async function fetchDirectTrackContext(title, artist) {
-  if (!title) return null;
-  const [songResult, artistResult] = await Promise.allSettled([
-    wikiPageSummary(`${title} (song)`),
-    artist ? wikiPageSummary(artist) : Promise.resolve(null),
-  ]);
-  return formatTrackContext(
-    title,
-    artist,
-    songResult.status === 'fulfilled' ? songResult.value : null,
-    artistResult.status === 'fulfilled' ? artistResult.value : null,
-  );
-}
-
-/**
- * Fetch Wikipedia background for a track — song article + artist article in parallel.
- * Returns a formatted string ready to inject into a DJ intro prompt, or null if nothing useful found.
- *
- * @param {string} title
- * @param {string} artist
- * @returns {Promise<string|null>}
- */
-export async function fetchTrackContext(title, artist) {
-  if (!title) return null;
-
-  const [songResult, artistResult] = await Promise.allSettled([
-    // Song: try "(song)" disambiguation → bare title → keyword search
-    wikiPageSummary(`${title} (song)`)
-      .then(r => r ?? wikiPageSummary(title))
-      .then(r => r ?? wikiSearchFirst(artist ? `${title} ${artist} song` : `${title} song`)),
-
-    // Artist: direct lookup → search
-    artist
-      ? wikiPageSummary(artist).then(r => r ?? wikiSearchFirst(`${artist} musician singer band`))
-      : Promise.resolve(null),
-  ]);
-
-  return formatTrackContext(
-    title,
-    artist,
-    songResult.status === 'fulfilled' ? songResult.value : null,
-    artistResult.status === 'fulfilled' ? artistResult.value : null,
-  );
+  if (complete(detail) && !namesTrack(detail,track)) return opening + ' ' + detail;
+  if (hasCommentary(detail,track)) return detail;
+  if (hasCommentary(draft,track)) return draft;
+  const cues = [
+    'Listen to the first few notes and see what picture they put in your head before the words come in.',
+    'I like to start with the voice, then follow the quietest sound behind it. See where that takes you.',
+    'Keep that title in mind as you listen. I wonder if it’ll mean something different by the last note.',
+  ];
+  return opening + ' ' + cues[Math.floor(Math.random()*cues.length)];
 }

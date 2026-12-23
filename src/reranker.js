@@ -18,14 +18,16 @@
  *   6. ../seens-reranker/subprocess_main.py  (sibling repo fallback)
  */
 
+import { songKey } from './session-mix.js';
 import { spawn }          from 'child_process';
 import readline           from 'readline';
 import fs                 from 'fs';
 import path               from 'path';
 import { fileURLToPath }  from 'url';
 import { getPref, setPref } from './state.js';
-import { userPath } from './paths.js';
-import { getWeatherContext } from './weather.js';
+import { userPath, YTDLP } from './paths.js';
+import { getWeather } from './weather.js';
+import { listeningProfile } from './listening.js';
 import { fetchLyricsBatch } from '../music/lyrics.js';
 
 const ROOT          = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -134,7 +136,12 @@ function _spawnSubprocess() {
   _proc = spawn(launch.command, launch.args, {
     cwd: launch.cwd ?? process.cwd(),
     stdio: ['pipe', 'pipe', 'inherit'],
-    env: { ...process.env, SEENS_RERANKER_MANAGED: '1' },
+    env: {
+      ...process.env,
+      // The standalone ranker invokes yt-dlp by name for its audio samples.
+      PATH: [path.dirname(YTDLP), process.env.PATH].filter(dir => dir && dir !== '.').join(path.delimiter),
+      SEENS_RERANKER_MANAGED: '1',
+    },
   });
 
   let _spawnFailed = false;
@@ -329,29 +336,23 @@ async function _rerankHttp(songs, context, candidates) {
 
 function _mapBack(ranked, candidates) {
   if (!ranked?.length) return null;
+  const bySong = new Map(candidates.map(t => [songKey(t), t]));
   const idMap = new Map(candidates.map(t => [canonicalSongId(t), t]));
   return ranked.map(r => {
-    const orig = idMap.get(r.id) ?? { title: r.title, artist: r.artist, source: 'any' };
+    const orig = (r.title ? bySong.get(songKey(r)) : idMap.get(r.id)) ?? { title: r.title, artist: r.artist, source: 'any' };
     return { ...orig, reranker_score: r.reranker_score, attention_weights: r.attention_weights };
   });
 }
 
 async function _buildContext(overrides = {}) {
-  let weather_code = overrides.weather_code ?? null;
-  if (weather_code === null) {
-    try {
-      const wRaw = await getWeatherContext();
-      const m = wRaw?.match(/\b(\d{1,3})\b/);
-      if (m) weather_code = parseInt(m[1]);
-    } catch { /* non-critical */ }
-  }
+  const profile = listeningProfile(await getWeather().catch(()=>null), getPref('mood.energy','auto'));
   const now = new Date();
   return {
     time_of_day:  now.getHours() / 24,
     day_of_week:  now.getDay()   / 6,
-    weather_code,
+    weather_code: overrides.weather_code ?? profile.code,
     mood:      overrides.mood      ?? null,
-    energy:    overrides.energy    ?? null,
+    energy:    overrides.energy ?? profile.energy,
     has_event: overrides.has_event ?? false,
   };
 }
@@ -452,7 +453,9 @@ export function getCachedPreferenceReference(limit = 8) {
   return _preferenceReference.slice(0, limit);
 }
 
-export function refreshPreferenceReference(limit = 12) {
+export const REFERENCE_SIZE = 32;
+
+export function refreshPreferenceReference(limit = REFERENCE_SIZE) {
   if (!isRerankerEnabled() || !isSubprocessRunning()) return Promise.resolve([]);
   if (_preferenceRefreshInFlight) return _preferenceRefreshInFlight;
   _preferenceRefreshInFlight = recommend(limit)

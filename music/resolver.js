@@ -6,22 +6,19 @@
  *   2. yt-search (no API key) → YouTube videoId for IFrame playback
  */
 
-import { execFile } from 'child_process';
-import { promisify } from 'util';
+import { matchUploads, sameCredit } from './recording-match.js';
+import { searchUploads } from './alternate-audio.js';
 import { getAccessToken } from '../auth/spotify-auth.js';
 import { getAuthenticatedClient } from '../auth/youtube-auth.js';
 import { google } from 'googleapis';
 import ytSearch from 'yt-search';
 import { startProgressiveResolution } from '../src/progressive-resolution.js';
 
-const execFileAsync = promisify(execFile);
-const YTDLP = process.env.YTDLP_BIN ?? '/opt/homebrew/bin/yt-dlp';
-
 const SPOTIFY_BASE = 'https://api.spotify.com/v1';
 
 export async function resolveTracks(tracks) {
   const resolved = await Promise.all(tracks.map(resolveOne));
-  // Keep all tracks in order — player auto-skips ones with no streamUrl
+  // Keep all tracks in order — the player can retry an unresolved selection
   return resolved.filter(Boolean);
 }
 
@@ -50,7 +47,10 @@ async function resolveOne(track, { preferYouTubeApi = false } = {}) {
   // The foreground track needs only a playable video ID. Spotify artwork and
   // canonical metadata are useful for the rest of the queue but add a serial
   // network round-trip before playback can begin.
-  if (!preferYouTubeApi) {
+  if (track.source === 'spotify' && track.uri?.startsWith('spotify:track:')) {
+    // Spotify already chose this recording. Never substitute a search hit or preview.
+    meta = { ...track, resolvedTitle: track.title, resolvedArtist: track.artist, previewUrl: null };
+  } else if (!preferYouTubeApi) {
     try {
       meta = await resolveSpotifyMeta(track);
     } catch (e) {
@@ -63,9 +63,9 @@ async function resolveOne(track, { preferYouTubeApi = false } = {}) {
   try {
     const title  = meta.resolvedTitle  ?? track.title;
     const artist = meta.resolvedArtist ?? track.artist;
-    const videoId = preferYouTubeApi
-      ? await searchYouTubeApi(title, artist).then(id => id ?? searchYouTube(title, artist))
-      : await searchYouTube(title, artist);
+    const videoId = preferYouTubeApi && !meta.durationMs
+      ? await searchYouTubeApi(title, artist).then(id => id ?? searchYouTube(title, artist, meta.durationMs))
+      : await searchYouTube(title, artist, meta.durationMs);
     if (videoId) {
       meta.videoId   = videoId;
       meta.streamUrl = `/api/stream/${videoId}`;
@@ -80,7 +80,7 @@ async function resolveOne(track, { preferYouTubeApi = false } = {}) {
     try {
       const title  = meta.resolvedTitle  ?? track.title;
       const artist = meta.resolvedArtist ?? track.artist;
-      const videoId = await searchYtDlp(title, artist);
+      const videoId = (await searchUploads({title,artist,durationMs:meta.durationMs}))[0];
       if (videoId) {
         meta.videoId   = videoId;
         meta.streamUrl = `/api/stream/${videoId}`;
@@ -109,7 +109,7 @@ async function searchYouTubeApi(title, artist) {
       title: item.snippet?.title ?? '',
       author: { name: item.snippet?.channelTitle ?? '' },
     })).filter(item => item.videoId);
-    const best = pickBestVideo(videos, title, artist);
+    const best = (await matchUploads(videos, {title,artist}))[0];
     if (best) console.log(`[Resolver] YouTube API "${title}" by "${artist}" → ${best}`);
     return best;
   } catch (err) {
@@ -130,21 +130,15 @@ async function resolveSpotifyMeta(track) {
   const items = data.tracks?.items ?? [];
   if (!items.length) return track;
 
-  // Pick the item whose artist name best matches what the DJ requested.
-  // If no item matches the requested artist, return the original track unchanged —
-  // don't fall back to a random result which would give a completely wrong artist.
-  const wantedWords = artistWords(track.artist);
-  const best = wantedWords.length > 0
-    ? items.find(item => {
-        const got = item.artists.map(a => a.name).join(' ');
-        return wantedWords.some(w => got.toLowerCase().includes(w));
-      }) ?? null
-    : items[0];
+  const best = items.find(item => sameCredit(item.name,track.title) &&
+    (!track.artist || sameCredit(item.artists[0]?.name,track.artist) ||
+      sameCredit(item.artists.map(a=>a.name).join(', '),track.artist)));
   if (!best) return track;
 
   return {
     ...track,
     id:             best.id,
+    durationMs:     best.duration_ms,
     resolvedTitle:  best.name,
     resolvedArtist: best.artists.map(a => a.name).join(', '),
     uri:            best.uri,
@@ -154,101 +148,15 @@ async function resolveSpotifyMeta(track) {
   };
 }
 
-// Return significant lowercase words from an artist string for matching
-function artistWords(artist) {
-  const STOP = new Set(['the', 'and', 'feat', 'ft', 'vs', 'with', 'de', 'la', 'le']);
-  return artist.toLowerCase().split(/[\s,&()+]+/).filter(w => w.length > 2 && !STOP.has(w));
-}
-
-async function searchYouTube(title, artist) {
-  const queries = [
-    `${artist} - ${title} (official audio)`,
-    `${artist} ${title}`,
-    `${title} ${artist}`,
-  ];
-
-  let bestVideoId = null;
-  let bestScore   = -2;
-  const artistWds = artistWords(artist);
-  const stop = new Set(['the', 'and', 'for', 'feat', 'ft', 'vs', 'with', 'a', 'an', 'in', 'of', 'to']);
-  const titleWds = title.toLowerCase().split(/[\s\-–—()\[\]]+/)
-    .filter(word => word.length > 2 && !stop.has(word));
-
-  for (const q of queries) {
+async function searchYouTube(title, artist, durationMs) {
+  for (const q of [`${artist} - ${title} (official audio)`, `${artist} ${title}`]) {
     try {
       const result = await ytSearch(q);
-      const videos = result.videos?.filter(v => v.seconds > 60) ?? [];
-      if (!videos.length) continue;
-      for (const v of videos) {
-        const s = scoreVideo(v, title, artist);
-        if (s > bestScore) {
-          bestScore   = s;
-          bestVideoId = v.videoId;
-          if (s === 2) break; // perfect match — stop searching
-        }
-      }
-      if (bestScore === 2) break;
+      const [best] = await matchUploads(result.videos ?? [], {title,artist,durationMs});
+      if (best) return best;
     } catch (err) {
       console.warn(`[Resolver] yt-search query failed ("${q}"):`, err.message);
     }
   }
-
-  // Reject title-only matches (score=0) — common words appear in thousands of videos.
-  if (bestScore === 0 && artistWds.length > 0) {
-    console.warn(`[Resolver] yt rejected title-only match for "${artist} — ${title}" (artist not found in results)`);
-    bestVideoId = null;
-  }
-
-  // Reject artist-only matches (score=1) — wrong song by the right artist.
-  if (bestScore === 1 && titleWds.length > 0) {
-    console.warn(`[Resolver] yt rejected artist-only match for "${artist} — ${title}" (title not found in results)`);
-    bestVideoId = null;
-  }
-
-  if (bestVideoId) {
-    const label = bestScore === 2 ? 'artist+title' : bestScore === 1 ? 'artist match only' : 'partial match';
-    console.log(`[Resolver] yt "${title}" by "${artist}" → ${bestVideoId} (${label})`);
-  } else {
-    console.warn(`[Resolver] yt no confident match for "${artist} — ${title}"`);
-  }
-  return bestVideoId;
-}
-
-function pickBestVideo(videos, title, artist) {
-  let best = null;
-  let bestScore = -2;
-  for (const video of videos) {
-    const score = scoreVideo(video, title, artist);
-    if (score > bestScore) {
-      best = video.videoId;
-      bestScore = score;
-    }
-  }
-  return bestScore === 2 ? best : null;
-}
-
-function scoreVideo(video, title, artist) {
-  const artistWds = artistWords(artist);
-  const stop = new Set(['the', 'and', 'for', 'feat', 'ft', 'vs', 'with', 'a', 'an', 'in', 'of', 'to']);
-  const titleWds = title.toLowerCase().split(/[\s\-–—()\[\]]+/)
-    .filter(word => word.length > 2 && !stop.has(word));
-  const hay = `${video.title} ${video.author?.name ?? ''}`.toLowerCase();
-  const artistHit = artistWds.length > 0 && artistWds.some(word => hay.includes(word));
-  const titleHit = titleWds.length > 0 && titleWds.some(word => hay.includes(word));
-  if (artistHit && titleHit) return 2;
-  if (artistHit) return 1;
-  if (titleHit) return 0;
-  return -1;
-}
-
-async function searchYtDlp(title, artist) {
-  const q = `${artist} - ${title}`;
-  const { stdout } = await execFileAsync(YTDLP, [
-    `ytsearch3:${q}`,
-    '--print', '%(id)s',
-    '--no-playlist', '--quiet', '--no-warnings',
-  ], { timeout: 20_000 });
-  const ids = stdout.trim().split('\n').filter(Boolean);
-  if (ids[0]) console.log(`[Resolver] yt-dlp search "${q}" → ${ids[0]}`);
-  return ids[0] ?? null;
+  return null;
 }

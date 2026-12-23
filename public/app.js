@@ -134,10 +134,18 @@ document.getElementById('start-btn').addEventListener('click', async () => {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ clientId: CLIENT_ID, requestId }),
     });
-    const sessionStart = await sessionStartRes.json().catch(() => ({}));
+    if (!sessionStartRes.ok) throw new Error('Session start failed');
+    const sessionStart = await sessionStartRes.json();
     dbg('Tune In', `session/start alreadyActive=${!!sessionStart.alreadyActive}`);
 
-    await fetch('/api/chat', {
+    // Reopening the Home Screen app can reconnect to an existing queue.
+    // A duplicate Tune In is ignored by the server and sends no WebSocket event.
+    if (sessionStart.alreadyActive) {
+      dismissOverlay();
+      player.play();
+      return;
+    }
+    const chat = await fetch('/api/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -147,10 +155,12 @@ document.getElementById('start-btn').addEventListener('click', async () => {
         internal: true,
       }),
     });
+    if (!chat.ok) throw new Error('Tune In failed');
     // dj-response arrives via WS → overlay dismissed → DJ speaks → music plays
   } catch {
-    document.getElementById('start-overlay').classList.add('hidden');
-    player.skipNext();
+    btn.disabled = false;
+    btn.textContent = 'Try Again';
+    document.getElementById('start-sub').textContent = 'Check your connection to Seens Radio.';
   }
 });
 
@@ -162,5 +172,5 @@ window._dismissOverlay = dismissOverlay;
 
 // ─── Service Worker ────────────────────────────────────────────────────────────
 if ('serviceWorker' in navigator) {
-  navigator.serviceWorker.register('/sw.js').catch(console.warn);
+  navigator.serviceWorker.register('./sw.js').catch(console.warn);
 }

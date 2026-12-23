@@ -34,9 +34,9 @@ async function _syncAll({ force = false, reason = 'manual' } = {}) {
   // Expand catalog: fetch top tracks from user's top artists + related artists
   if (results.spotifyArtists?.length) {
     try {
-      const { getArtistTopTracks, getRelatedArtists } = await import('./spotify.js');
-      const discoveries = await syncSpotifyDiscoveries(results.spotifyArtists, getArtistTopTracks, getRelatedArtists);
-      fs.writeFileSync(userPath('discoveries.json'), JSON.stringify(discoveries, null, 2));
+      const { getArtistTopTracks, getRelatedArtists, searchArtistTracks } = await import('./spotify.js');
+      const discoveries = await syncSpotifyDiscoveries(results.spotifyArtists, searchArtistTracks, getArtistTopTracks, getRelatedArtists);
+      if (discoveries.length) fs.writeFileSync(userPath('discoveries.json'), JSON.stringify(discoveries, null, 2));
       console.log(`[Sync:discoveries] ${discoveries.length} tracks saved`);
     } catch (err) {
       console.warn('[Sync:discoveries] Failed:', err.message);
@@ -198,7 +198,7 @@ async function syncService(service, results) {
   }
 }
 
-async function syncSpotifyDiscoveries(topArtists, getArtistTopTracks, getRelatedArtists) {
+async function syncSpotifyDiscoveries(topArtists, searchArtistTracks, getArtistTopTracks, getRelatedArtists) {
   const discoveries = [];
   const seen = new Set();
 
@@ -215,7 +215,7 @@ async function syncSpotifyDiscoveries(topArtists, getArtistTopTracks, getRelated
   const primaryArtists = topArtists.slice(0, 12);
   await Promise.all(primaryArtists.map(async (artist) => {
     try {
-      const tracks = await getArtistTopTracks(artist.id);
+      const tracks = await searchArtistTracks(artist);
       tracks.forEach(t => addTrack(t, `top-tracks:${artist.name}`));
     } catch {}
   }));

@@ -6,6 +6,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 export const APP_ROOT = path.join(__dirname, '..');
 export const DATA_DIR = process.env.SEENS_DATA_DIR ?? path.join(APP_ROOT, 'data');
+const localYtDlp = path.join(DATA_DIR, 'tools', 'yt-dlp', 'bin', 'yt-dlp');
+export const YTDLP = process.env.YTDLP_BIN ?? (fs.existsSync(localYtDlp) ? localYtDlp : '/opt/homebrew/bin/yt-dlp');
 export const LEGACY_USER_DIR = path.join(APP_ROOT, 'USER');
 export const USER_DIR = process.env.SEENS_USER_DIR
   ?? (process.env.SEENS_DATA_DIR ? path.join(DATA_DIR, 'USER') : LEGACY_USER_DIR);

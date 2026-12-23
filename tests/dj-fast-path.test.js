@@ -7,7 +7,7 @@ import {
   composeFastDjPrompt,
 } from '../src/fast-dj-prompt.js';
 import { startProgressiveResolution } from '../src/progressive-resolution.js';
-import { appendWikipediaFact, wikipediaFactFromContext } from '../src/track-context.js';
+import { spokenIntro, songDetail } from '../src/track-context.js';
 
 test('fast DJ prompt keeps essential behavior within a small context budget', () => {
   const prompt = composeFastDjPrompt({
@@ -37,16 +37,17 @@ test('fast DJ prompt keeps essential behavior within a small context budget', ()
   assert.ok(prompt.length < 12_000, `prompt was ${prompt.length} characters`);
 });
 
-test('Wikipedia context adds one bounded sourced fact without another AI call', () => {
-  const context = 'SONG "Heroes": "Heroes" is a song by English musician David Bowie. It was released in 1977.\n\nARTIST "David Bowie": David Bowie was an English musician.';
-  assert.equal(
-    wikipediaFactFromContext(context),
-    '"Heroes" is a song by English musician David Bowie.',
-  );
-  assert.deepEqual(appendWikipediaFact('First up is Heroes by David Bowie.', context), {
-    say: 'First up is Heroes by David Bowie. Wikipedia notes: "Heroes" is a song by English musician David Bowie.',
-    changed: true,
-  });
+test('intro requires the actual song, complete sentences and no glossary entries', () => {
+  const track = {title:'One for the Road',artist:'Passenger',videoId:'8x5FbQUtWAQ'};
+  const song = 'Passenger wrote One for the Road for a musical.';
+  assert.equal(songDetail(track,'A passenger is a person who travels in a vehicle.'),null);
+  assert.equal(songDetail(track,'One for the Road is a song by Someone Else.'),null);
+  assert.equal(songDetail(track,'One for the Road is a song by Passenger. It was recorded on tape.'),'It was recorded on tape.');
+  const saved = {...track,id:track.videoId,song,songUrl:'https://example.com'};
+  assert.equal(spokenIntro(track,saved),song);
+  assert.equal(spokenIntro(track,{...saved,intro:'Here’s Passenger with One for the Road, a farewell written for the stage.'}),'Here’s Passenger with One for the Road, a farewell written for the stage.');
+  for (const bad of [{...saved,id:'wrong'},{...saved,song:'Cut off…'},{...saved,song:'Unfinished'}])
+    assert.match(spokenIntro(track,bad),/^Here’s One for the Road by Passenger\. (Listen|I like|Keep)/);
 });
 
 test('Tune In can build a personalized session from cached reranker tracks', () => {
@@ -57,7 +58,8 @@ test('Tune In can build a personalized session from cached reranker tracks', () 
     { title: 'Second', artist: 'C' },
     { title: 'Third', artist: 'D' },
   ], [{ title: 'Blocked', artist: 'A' }]);
-  assert.deepEqual(response.play.map(track => track.title), ['First', '在我找到你之前', 'Second', 'Third']);
+  assert.deepEqual(response.play.map(track => track.title), ['在我找到你之前', 'First', 'Second', 'Third']);
+  assert.doesNotMatch(response.say,/preference profile/);
   assert.equal(response.playIntent, 'now');
   assert.match(response.reason, /reranker/i);
 });
@@ -73,8 +75,8 @@ test('cached reranker refill does not fall back to AI when freshness blocks ever
 });
 
 test('progressive resolution exposes the first playable track before the rest', async () => {
-  let finishRest;
-  const restGate = new Promise(resolve => { finishRest = resolve; });
+  let finishRest = () => {};
+  const restGate = new Promise(resolve => { finishRest = () => resolve(undefined); });
   const tracks = [
     { title: 'First', artist: 'A' },
     { title: 'Second', artist: 'B' },

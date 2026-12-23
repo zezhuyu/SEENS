@@ -1,14 +1,18 @@
 /**
  * GET /api/stream/:videoId
  *
- * Uses yt-dlp to get the direct audio URL for a YouTube video,
- * then proxies the audio stream through this server to the browser.
- * This avoids all YouTube IFrame / autoplay / CORS / ad-blocker issues.
+ * Serve downloaded audio with range support, falling back to streaming.
  *
  * The browser just does: <audio src="/api/stream/xMxLJ10udDw">
  */
 
 import express from 'express';
+import { createLyricLookup } from '../music/live-lyrics.js';
+import { transcribeTrack } from '../music/lyric-audio.js';
+import { DATA_DIR, YTDLP } from '../src/paths.js';
+import { createAlternateLookup } from '../music/alternate-audio.js';
+import db, { getRecentPlays } from '../src/state.js';
+import { createAudioCache } from '../music/audio-cache.js';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { Readable } from 'stream';
@@ -17,9 +21,66 @@ import fs from 'fs';
 import path from 'path';
 
 const router = express.Router();
-const execFileAsync = promisify(execFile);
+const audioCache = createAudioCache(path.resolve(DATA_DIR, 'youtube-audio'));
+async function hearRecording(id, lines = null) {
+  await audioCache.enqueue(id);
+  return transcribeTrack(id,lines);
+}
+const lookupLyrics = createLyricLookup(hearRecording,undefined,undefined,hearRecording);
 
-const YTDLP = process.env.YTDLP_BIN ?? '/opt/homebrew/bin/yt-dlp';
+// Retry the same selection without consuming another row or logging another play.
+const findAlternate = createAlternateLookup(audioCache);
+// A transition can start while background resolution is still in progress.
+// Never attach a late replacement to a different or already consumed queue row.
+export async function prepareQueuedAudio(row) {
+  if (row.source !== 'spotify') return true;
+  if (row.video_id) {
+    try {
+      await audioCache.enqueue(row.video_id);
+      if (await audioCache.lookup(row.video_id)) return true;
+    } catch { /* look for another recording before the DJ announces it */ }
+  }
+  const id = await findAlternate({
+    title:row.title, artist:row.artist, videoId:row.video_id, durationMs:row.duration_ms,
+  }).catch(()=>null);
+  if (!id) return false;
+  return db.prepare('UPDATE queue SET video_id = ?, stream_url = ? WHERE id = ? AND video_id IS ?')
+    .run(id, '/api/stream/'+id, row.id, row.video_id).changes === 1;
+}
+
+router.post('/alternative', async (req,res) => {
+  const {title,artist,videoId,durationMs} = req.body ?? {};
+  if (!title || !artist || (videoId && !/^[\w-]{11}$/.test(videoId)) ||
+      !getRecentPlays(5).some(p=>p.title===title && p.artist===artist && p.source!=='plugin')) {
+    return res.sendStatus(404);
+  }
+  const id = await findAlternate({title,artist,videoId,durationMs:Number.isFinite(durationMs) ? durationMs : null}).catch(()=>null);
+  if (!id) return res.sendStatus(404);
+  res.json({videoId:id,streamUrl:'/api/stream/'+id});
+});
+
+router.get('/lyrics/lookup', (req, res) => {
+  const { id = '', title, artist = '', duration = '0' } = req.query;
+  if (![id, title, artist, duration].every(v => typeof v === 'string' && v.length <= 250) ||
+      !title.trim() || (!artist.trim() && !id) || (id && !/^[\w-]{11}$/.test(id)) ||
+      !(Number(duration) >= 0 && Number(duration) <= 86400)) return res.sendStatus(400);
+  res.set('Cache-Control', 'no-store').json(lookupLyrics(id, title, artist, Number(duration)));
+});
+
+// Only transcribe cached recordings or videos already resolved for streaming.
+router.post('/lyrics/transcribe/:id', async (req,res) => {
+  const {id} = req.params;
+  if (!await audioCache.lookup(id)) {
+    if (!urlCache.has(id)) return res.sendStatus(404);
+    try { await audioCache.enqueue(id); } catch { return res.sendStatus(503); }
+  }
+  const segments = await transcribeTrack(id);
+  const lines = segments.filter(s=>s.text?.trim() && Number.isFinite(s.time) && s.time >= 0)
+    .map(({time,text})=>({time,text})).sort((a,b)=>a.time-b.time);
+  res.set('Cache-Control','no-store').json({ lines });
+});
+
+const execFileAsync = promisify(execFile);
 
 // Cache resolved URLs for 4 hours (they expire in ~6h)
 const urlCache   = new Map(); // videoId → { url, duration, expires }
@@ -62,6 +123,7 @@ async function _resolve(videoId) {
 
   // Try with browser cookies first, fall back to no-cookies if keychain/access
   // is unavailable (common in packaged Electron apps on macOS).
+  /** @type {[string,string[]][]} */
   const attempts = [
     ['with-cookies',    [...baseArgs.slice(0, -1), '--cookies-from-browser', browser, baseArgs.at(-1)]],
     ['no-cookies',      baseArgs],
@@ -136,8 +198,8 @@ router.get('/proxy', async (req, res) => {
   if (!url || !/^https?:\/\//.test(url)) {
     return res.status(400).json({ error: 'url query param required (http/https or file://)' });
   }
-  const upstreamHeaders = {};
-  if (req.headers.range) upstreamHeaders['Range'] = req.headers.range;
+  const upstreamHeaders = new Headers();
+  if (req.headers.range) upstreamHeaders.set('Range', req.headers.range);
 
   let upstream;
   try {
@@ -174,6 +236,13 @@ router.get('/:videoId', async (req, res) => {
     return res.status(400).json({ error: 'Invalid videoId' });
   }
 
+  const local = await audioCache.playbackFile(videoId);
+  if (local) {
+    return res.sendFile(local, { cacheControl: false }, err => {
+      if (err && !res.headersSent) res.sendStatus(err.status ?? 500);
+    });
+  }
+
   let audioUrl;
   try {
     audioUrl = await getAudioUrl(videoId);
@@ -185,8 +254,8 @@ router.get('/:videoId', async (req, res) => {
   // ?proxy=1 — proxy through this server (e.g. iOS AVPlayer: CDN URL is IP-bound
   // to the Mac's external IP, so the device can't hit the CDN directly).
   if (req.query.proxy) {
-    const upstreamHeaders = {};
-    if (req.headers.range) upstreamHeaders['Range'] = req.headers.range;
+    const upstreamHeaders = new Headers();
+    if (req.headers.range) upstreamHeaders.set('Range', req.headers.range);
     let upstream;
     try {
       upstream = await fetch(audioUrl, { headers: upstreamHeaders, signal: AbortSignal.timeout(30_000) });
@@ -236,6 +305,17 @@ router.get('/:videoId/url', async (req, res) => {
 export { getAudioUrl };
 
 // Pre-warm the cache for a list of videoIds (fire-and-forget)
+export function prewarmTracks(tracks) {
+  for (const track of tracks) {
+    const id = track.videoId;
+    if (track.source === 'spotify' && id) {
+      audioCache.enqueue(id).catch(err => console.warn(`[Stream] Download failed for ${id}: ${err.message}`));
+      continue;
+    }
+    prewarmCache([id]);
+  }
+}
+
 export function prewarmCache(videoIds) {
   for (const id of videoIds) {
     if (!id) continue;

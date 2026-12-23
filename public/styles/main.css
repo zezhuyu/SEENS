@@ -31,6 +31,8 @@ html, body {
   display: flex;
   flex-direction: column;
   height: 100vh;
+  height: 100dvh;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
   max-width: 420px;
   margin: 0 auto;
 }
@@ -49,7 +51,7 @@ html, body {
   display: flex;
   justify-content: space-around;
   align-items: center;
-  height: 56px;
+  flex: 0 0 56px;
   background: var(--surface);
   border-top: 1px solid var(--border);
   order: 1;
@@ -166,10 +168,9 @@ select option { background: var(--surface2); }
   align-items: center;
   gap: 12px;
 }
-#start-logo svg {
-  width: 72px;
-  height: 72px;
-  color: var(--accent);
+#start-logo {
+  border-radius: 22%;
+  margin-bottom: 6px;
 }
 #start-title {
   font-size: 28px;

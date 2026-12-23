@@ -22,7 +22,7 @@ router.post('/', async (req, res) => {
           },
           {
             role: 'user',
-            content: `The user is viewing "${piece.title}" by ${piece.artist} (${piece.year}), category: ${piece.cat}.\n\nSummary already shown: ${piece.caption}\nFact already shown: ${piece.fact}\n\nUser question: ${question}`,
+            content: `The user is viewing "${piece.title}" by ${piece.artist} (${piece.year}), category: ${piece.cat}.\n\nSummary already shown: ${piece.caption}\nStory: ${piece.story || ''}\nPersonal interpretation: ${piece.take || ''}\nFact already shown: ${piece.fact || ''}\n\nUser question: ${question}`,
           },
         ],
         max_tokens: 200,

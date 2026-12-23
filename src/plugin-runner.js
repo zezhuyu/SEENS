@@ -191,7 +191,7 @@ function callCli({ command, method, params = {} }) {
 
 // pluginFetch handles HTTP(S) and Unix socket transports (request/response style).
 // For STDIO plugins use callPlugin / fetchPluginManifest which dispatch differently.
-export async function pluginFetch({ baseUrl, method = 'GET', httpPath = '/', body }) {
+export async function pluginFetch({ baseUrl, method = 'GET', httpPath = '/', body = undefined }) {
   const sock = socketPath(baseUrl);
   if (sock) {
     return httpOverSocket({ path: sock, method, httpPath, body });

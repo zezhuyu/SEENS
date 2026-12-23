@@ -1,3 +1,4 @@
+import { songKey } from './session-mix.js';
 import Database from 'better-sqlite3';
 import { fileURLToPath } from 'url';
 import path from 'path';
@@ -96,6 +97,7 @@ db.exec(`
 // ─── Migrations ───────────────────────────────────────────────────────────────
 // Add columns that may not exist in older DB files
 const queueCols = db.prepare("PRAGMA table_info(queue)").all().map(r => r.name);
+if (!queueCols.includes('duration_ms')) db.exec('ALTER TABLE queue ADD COLUMN duration_ms INTEGER');
 for (const col of ['video_id', 'stream_url', 'preview_url', 'artwork_url', 'resolved_title', 'resolved_artist']) {
   if (!queueCols.includes(col)) {
     db.exec(`ALTER TABLE queue ADD COLUMN ${col} TEXT`);
@@ -139,12 +141,15 @@ const MOOD_LABELS = {
 
 // Mark the start of a new listening session (recorded as unix epoch in prefs)
 export function setSessionStart() {
-  const now = new Date();
+  setPref('session.playback_history', '[]');
   setPref('session.started_at', String(Math.floor(Date.now() / 1000)));
   setPref('session.context', '');
   // Pick a mood seed once per session so recommendations stay tonally consistent.
-  setPref('session.mood_seed', SESSION_MOODS[now.getMinutes() % SESSION_MOODS.length]);
-  setPref('session.mood_lens', SESSION_LENSES[Math.floor(now.getSeconds() / 10) % SESSION_LENSES.length]);
+  for (const [key, choices] of Object.entries({'session.mood_seed': SESSION_MOODS, 'session.mood_lens': SESSION_LENSES})) {
+    const previous = getPref(key);
+    const available = choices.filter(choice => choice !== previous);
+    setPref(key, available[Math.floor(Math.random() * available.length)]);
+  }
 }
 
 export function getSessionMood() {
@@ -192,8 +197,8 @@ export function getQueueTracks() {
 
 const QUEUE_INSERT_SQL = `
   INSERT INTO queue
-    (position, track_id, source, title, artist, uri, video_id, stream_url, preview_url, artwork_url, resolved_title, resolved_artist)
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    (position, track_id, source, title, artist, uri, video_id, stream_url, preview_url, artwork_url, resolved_title, resolved_artist, duration_ms)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `;
 
 function insertTrack(stmt, pos, t) {
@@ -210,10 +215,35 @@ function insertTrack(stmt, pos, t) {
     t.artworkUrl ?? null,
     t.resolvedTitle ?? null,
     t.resolvedArtist ?? null,
+    t.durationMs ?? null,
   );
 }
 
+// A resolved YouTube track and a Spotify nomination can describe the same song.
+// A front insertion promotes an existing request. Appends keep its original place.
+function uniqueQueueTracks(tracks, front) {
+  const queued = db.prepare('SELECT * FROM queue').all();
+  const seen = new Set();
+  const result = [];
+  for (const track of tracks) {
+    const key = songKey({title:track.resolvedTitle ?? track.title,artist:track.resolvedArtist ?? track.artist});
+    if (seen.has(key) || (track.videoId && seen.has(track.videoId))) continue;
+    seen.add(key);
+    if (track.videoId) seen.add(track.videoId);
+    const matches = queued.filter(row => songKey(row) === key || (track.videoId && row.video_id === track.videoId));
+    if (matches.length && !front) continue;
+    for (const row of matches) db.prepare('DELETE FROM queue WHERE id = ?').run(row.id);
+    const playable = matches.find(row => row.stream_url || row.preview_url);
+    result.push(playable && !track.streamUrl && !track.previewUrl ? {
+      ...track,videoId:playable.video_id,streamUrl:playable.stream_url,previewUrl:playable.preview_url,
+      artworkUrl:playable.artwork_url,
+    } : track);
+  }
+  return result;
+}
+
 export function enqueue(tracks) {
+  tracks = uniqueQueueTracks(tracks,false);
   const maxRow = db.prepare('SELECT COALESCE(MAX(position), 0) AS m FROM queue').get();
   let pos = Number(maxRow.m);
   const insert = db.prepare(QUEUE_INSERT_SQL);
@@ -221,19 +251,20 @@ export function enqueue(tracks) {
 }
 
 // Insert tracks at the front of the queue (before existing items)
-export function enqueueNext(tracks) {
+export const enqueueNext = db.transaction(tracks => {
+  tracks = uniqueQueueTracks(tracks,true);
   if (!tracks.length) return;
   const minRow = db.prepare('SELECT COALESCE(MIN(position), 1) AS m FROM queue').get();
   let pos = Number(minRow.m) - tracks.length;
   const insert = db.prepare(QUEUE_INSERT_SQL);
   for (const t of tracks) insertTrack(insert, pos++, t);
-}
+});
 
 export function hydrateQueuedTracks(tracks) {
   const update = db.prepare(`
     UPDATE queue SET
       track_id = ?, source = ?, title = ?, artist = ?, uri = ?, video_id = ?,
-      stream_url = ?, preview_url = ?, artwork_url = ?, resolved_title = ?, resolved_artist = ?
+      stream_url = ?, preview_url = ?, artwork_url = ?, resolved_title = ?, resolved_artist = ?, duration_ms = ?
     WHERE lower(title) = lower(?) AND lower(COALESCE(artist, '')) = lower(?)
   `);
   for (const track of tracks) {
@@ -249,11 +280,29 @@ export function hydrateQueuedTracks(tracks) {
       track.artworkUrl ?? null,
       track.resolvedTitle ?? null,
       track.resolvedArtist ?? null,
+      track.durationMs ?? null,
       track.title,
       track.artist ?? '',
     );
   }
 }
+
+function playbackHistory() {
+  try { return JSON.parse(getPref('session.playback_history','[]')); } catch { return []; }
+}
+
+export const previousTrack = db.transaction(() => {
+  const history = playbackHistory();
+  if (history.length < 2) return null;
+  const current = history.pop();
+  const previous = history.at(-1);
+  enqueueNext([current]);
+  setPref('session.playback_history', JSON.stringify(history));
+  db.prepare('INSERT INTO plays (track_id, source, title, artist) VALUES (?, ?, ?, ?)').run(
+    previous.id, previous.source, previous.title, previous.artist
+  );
+  return previous;
+});
 
 export function dequeue() {
   const row = db.prepare('SELECT * FROM queue ORDER BY position ASC LIMIT 1').get();
@@ -263,15 +312,22 @@ export function dequeue() {
     row.track_id, row.source, row.title, row.artist
   );
   // Normalize snake_case DB columns → camelCase for the player
-  return {
+  const track = {
     ...row,
     videoId:        row.video_id,
+    durationMs:     row.duration_ms,
     streamUrl:      row.stream_url,
     previewUrl:     row.preview_url,
     artworkUrl:     row.artwork_url,
     resolvedTitle:  row.resolved_title  ?? row.title,
     resolvedArtist: row.resolved_artist ?? row.artist,
   };
+  if (track.streamUrl || track.previewUrl) {
+    const history = playbackHistory();
+    history.push({...track,id:row.track_id});
+    setPref('session.playback_history', JSON.stringify(history.slice(-30)));
+  }
+  return track;
 }
 
 export function peekNext(limit = 2) {
@@ -284,6 +340,7 @@ export function clearQueue() {
 
 // Clear queue + reset session state — called when the user ends a session.
 export function clearSession() {
+  setPref('session.playback_history', '[]');
   db.prepare('DELETE FROM queue').run();
   db.prepare("INSERT OR REPLACE INTO prefs (key, value) VALUES ('session.started_at', '0')").run();
   db.prepare("INSERT OR REPLACE INTO prefs (key, value) VALUES ('session.context', '')").run();

@@ -1,3 +1,5 @@
+import { freshTracks } from './session-mix.js';
+
 const clip = (value, max) => {
   const text = String(value ?? '').trim();
   return text.length > max ? `${text.slice(0, max)}…` : text;
@@ -14,7 +16,8 @@ Return one JSON object only with: say, play, candidates, playIntent, reason, seg
 - Questions about the current song return play:[] and playIntent:"end".
 - For "this song", use Now Playing or the most recently introduced track; never guess.
 - Match the requested count. Otherwise use 3-5 tracks for a session or artist request, and 1-2 for a named song.
-- Keep artists varied and use source:"any" for genuine discoveries.
+- Use weather and listening context for music choices. Keep locations private unless asked. Never assume the listener is driving.
+- For autonomous sets, follow the session lens. Pair a familiar sound with a deep cut and a related artist outside the recent rotation. Use different artists.
 - In the same first response, weave one accurate, interesting fact about the first song or artist into say when you know one confidently. Do not invent facts; use a vivid mood description when uncertain.
 - If an available plugin matches the request, return pluginCall:{plugin,endpoint,params} and no fabricated data. Otherwise omit pluginCall.
 - Only emit sessionContext when the user supplies or changes an activity, mood, or energy preference.`;
@@ -50,7 +53,7 @@ export function composeFastDjPrompt({
     blockedTracks.length &&
       `Do not autonomously repeat these recent tracks:\n${clip(blockedTracks.join('\n'), 400)}`,
     feedback && `Feedback:\n${clip(feedback, 300)}`,
-    rerankerReference && `Reranker preference reference (favor when it fits the request):\n${clip(rerankerReference, 220)}`,
+    rerankerReference && `Reranker preference reference (use as taste clues, avoid copying the list):\n${clip(rerankerReference, 220)}`,
     plugins && `Available plugins:\n${clip(plugins, 500)}`,
   ];
 
@@ -58,26 +61,11 @@ export function composeFastDjPrompt({
 }
 
 export function buildCachedRerankerSessionResponse(referenceTracks, blockedTracks = [], limit = 5) {
-  const blocked = new Set(blockedTracks.map(track =>
-    `${track.title ?? ''}___${track.artist ?? ''}`.toLowerCase()));
-  const seen = new Set();
-  const play = (referenceTracks ?? []).filter(track => {
-    const key = `${track.title ?? ''}___${track.artist ?? ''}`.toLowerCase();
-    if (!track.title || blocked.has(key) || seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  }).slice(0, limit);
+  const play = freshTracks(referenceTracks ?? [], blockedTracks).slice(0, limit);
   if (play.length < 3) return null;
-  const wikiFriendlyIndex = play.findIndex(track =>
-    /^[\x20-\x7E]+$/.test(`${track.title ?? ''}${track.artist ?? ''}`) &&
-    !/official (music )?video|lyric video/i.test(track.title ?? ''));
-  if (wikiFriendlyIndex > 0) {
-    const [wikiFriendly] = play.splice(wikiFriendlyIndex, 1);
-    play.unshift(wikiFriendly);
-  }
   const first = play[0];
   return {
-    say: `Starting with ${first.title}${first.artist ? ` by ${first.artist}` : ''}, selected from your current preference profile.`,
+    say: `Here’s ${first.title}${first.artist ? ` by ${first.artist}` : ''}.`,
     play,
     candidates: [],
     playIntent: 'now',

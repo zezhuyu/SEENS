@@ -5,6 +5,7 @@ const BASE = 'https://api.spotify.com/v1';
 async function spotifyFetch(path) {
   const token = await getAccessToken();
   const res = await fetch(`${BASE}${path}`, {
+    signal: AbortSignal.timeout(12_000),
     headers: { Authorization: `Bearer ${token}` },
   });
   if (!res.ok) throw new Error(`Spotify API ${path}: ${res.status} ${await res.text()}`);
@@ -29,9 +30,30 @@ export async function syncRecentlyPlayed() {
   return (data.items ?? []).map(({ track }) => normalizeTrack(track, 'spotify'));
 }
 
-export async function syncTopTracks() {
-  const data = await spotifyFetch('/me/top/tracks?limit=50&time_range=medium_term');
+export async function syncTopTracks(range = 'medium_term') {
+  const data = await spotifyFetch('/me/top/tracks?limit=50&time_range=' + range);
   return (data.items ?? []).map(t => normalizeTrack(t, 'spotify'));
+}
+
+let charts = [];
+let refresh;
+let nextRefresh = 0;
+
+// Share Spotify rankings between refills. Slow or unavailable Spotify calls
+// leave the local synchronized library available immediately.
+export async function getSpotifyCharts() {
+  if (Date.now() >= nextRefresh && !refresh) {
+    refresh = Promise.allSettled(['short_term', 'medium_term', 'long_term'].map(syncTopTracks))
+      .then(results => {
+        const available = results.filter(r => r.status === 'fulfilled' && r.value.length).map(r => r.value);
+        if (available.length) charts = available;
+        nextRefresh = Date.now() + (available.length ? 3600_000 : 300_000);
+      }).finally(() => { refresh = null; });
+  }
+  if (!charts.length && refresh) {
+    await Promise.race([refresh, new Promise(resolve => setTimeout(resolve, 1500).unref())]);
+  }
+  return charts;
 }
 
 export async function syncTopArtists() {
@@ -61,8 +83,14 @@ export async function syncPlaylists() {
   return tracks;
 }
 
-// Fetch an artist's top tracks — used to discover catalog beyond the synced library.
-// market defaults to 'from_token' which uses the user's Spotify country.
+// Search works even when artist top-tracks access is unavailable.
+export async function searchArtistTracks(artist) {
+  const query = encodeURIComponent('artist:"' + artist.name + '"');
+  const data = await spotifyFetch('/search?type=track&limit=10&q=' + query);
+  return (data.tracks?.items ?? []).filter(t => t?.artists?.some(a => a.id === artist.id))
+    .map(t => normalizeTrack(t, 'spotify'));
+}
+
 export async function getArtistTopTracks(artistId) {
   const data = await spotifyFetch(`/artists/${artistId}/top-tracks?market=from_token`);
   return (data.tracks ?? []).map(t => normalizeTrack(t, 'spotify'));
@@ -82,8 +110,10 @@ function normalizeTrack(t, source) {
     id: t.id,
     title: t.name,
     artist: t.artists?.map(a => a.name).join(', ') ?? '',
+    artworkUrl: t.album?.images?.[0]?.url ?? null,
     album: t.album?.name ?? '',
     uri: t.uri,
+    durationMs: t.duration_ms ?? null,
     source,
     previewUrl: t.preview_url ?? null,
   };

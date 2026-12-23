@@ -3,11 +3,17 @@
  * Cached for 30 minutes. Returns a short string for the DJ system prompt.
  */
 
-import { getPref } from './state.js';
+import { listeningNow } from './listening.js';
 import { getLocation } from './location.js';
 
 let cache = null;
 let cacheExpiry = 0;
+let cacheKey = '';
+let pending;
+const locationKey = () => listeningNow()?.area || getLocation();
+export function cachedWeather() {
+  return cacheKey === locationKey() && Date.now() < cacheExpiry ? cache : null;
+}
 const TTL = 30 * 60 * 1000;
 
 const openMeteoCode = (code) => {
@@ -30,9 +36,17 @@ const openMeteoCode = (code) => {
 };
 
 async function fetchOpenMeteo(location) {
-  const geo = await fetch(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(location)}&count=1&language=en&format=json`, { signal: AbortSignal.timeout(5000) });
-  if (!geo.ok) return null;
-  const place = (await geo.json()).results?.[0];
+  let place;
+  if (/^-?[\d.]+,-?[\d.]+$/.test(location)) {
+    const [latitude,longitude] = location.split(',').map(Number);
+    place = {latitude,longitude,name:'Nearby'};
+  } else {
+    const geo = await fetch(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(location.split(',')[0])}&count=1&language=en&format=json`, { signal: AbortSignal.timeout(5000) });
+    if (!geo.ok) return null;
+    const places = (await geo.json()).results ?? [];
+    const country = location.split(',').at(-1).trim();
+    place = places.find(p=>p.country===country) || places[0];
+  }
   if (!place) return null;
   const forecast = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${place.latitude}&longitude=${place.longitude}&current=temperature_2m,weather_code&timezone=auto`, { signal: AbortSignal.timeout(5000) });
   if (!forecast.ok) return null;
@@ -47,10 +61,22 @@ async function fetchOpenMeteo(location) {
 }
 
 export async function getWeather() {
-  if (cache && Date.now() < cacheExpiry) return cache;
-  const location = getLocation();
+  const location = locationKey();
   if (!location) return null;
+  if (cachedWeather()) return cache;
+  if (pending?.location === location) return pending.job;
+  const job = loadWeather(location).then(value=>{
+    if (location !== locationKey() || pending?.job !== job) return null;
+    cache = value;
+    cacheKey = location;
+    cacheExpiry = Date.now()+TTL;
+    return value;
+  }).finally(()=>{ if (pending?.job === job) pending = null; });
+  pending = {location,job};
+  return job;
+}
 
+async function loadWeather(location) {
   try {
     const res = await fetch(`https://wttr.in/${encodeURIComponent(location)}?format=j1`, {
       headers: { 'User-Agent': 'SeensRadio/1.0' }, signal: AbortSignal.timeout(5000),
@@ -58,11 +84,10 @@ export async function getWeather() {
     if (res.ok) {
       const data = await res.json();
       const current = data.current_condition?.[0];
-      if (current) {
+      if (current && Number.isFinite(Number(current.temp_C))) {
         const area = data.nearest_area?.[0];
-        cache = { city: area?.areaName?.[0]?.value ?? location, country: area?.country?.[0]?.value ?? '', tempC: Number(current.temp_C), code: Number(current.weatherCode) };
-        cacheExpiry = Date.now() + TTL;
-        return cache;
+        return { city: area?.areaName?.[0]?.value || (location.includes(',') ? 'Nearby' : location), country: area?.country?.[0]?.value ?? '', tempC: Number(current.temp_C), code: Number(current.weatherCode) };
+
       }
     }
   } catch (err) {
@@ -70,23 +95,11 @@ export async function getWeather() {
   }
 
   try {
-    cache = await fetchOpenMeteo(location);
-    if (cache) cacheExpiry = Date.now() + TTL;
-    return cache;
+    return await fetchOpenMeteo(location);
   } catch (err) {
     console.warn('[Weather] Open-Meteo failed:', err.message);
     return null;
   }
 }
 
-export async function getWeatherContext() {
-  try {
-    const weather = await getWeather();
-    return weather ? `Weather in ${weather.city}${weather.country ? ', ' + weather.country : ''}: ${weather.tempC}°C` : null;
-  } catch (err) {
-    console.warn('[Weather] fetch failed:', err.message);
-    return null;
-  }
-}
-
-export function clearWeatherCache() { cache = null; cacheExpiry = 0; }
+export function clearWeatherCache() { cache = null; cacheExpiry = 0; pending = null; }

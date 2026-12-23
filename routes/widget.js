@@ -6,27 +6,15 @@
 
 import express from 'express';
 import { getPref, getRecentPlays, peekNext, getSessionMoodLabel } from '../src/state.js';
-import { getWeatherContext } from '../src/weather.js';
+import { conditions } from '../src/listening.js';
+import { getWeather } from '../src/weather.js';
 
 const router = express.Router();
 
-/** Parse the DJ weather string into a compact { temp, desc } object. */
-function parseWeather(str) {
-  if (!str) return null;
-  // "Weather in City, Country: Partly cloudy, 18°C / 65°F (feels like 16°C)"
-  const descMatch = str.match(/:\s*([^,]+),/);
-  const tempMatch  = str.match(/([\d.-]+)°C/);
-  if (!descMatch || !tempMatch) return null;
-  return {
-    desc: descMatch[1].trim(),
-    temp: `${Math.round(parseFloat(tempMatch[1]))}°`,
-  };
-}
-
 router.get('/', async (req, res) => {
   // Fetch weather with a tight timeout — don't block the widget response
-  const weatherStr = await Promise.race([
-    getWeatherContext().catch(() => null),
+  const weather = await Promise.race([
+    getWeather().catch(() => null),
     new Promise(resolve => setTimeout(() => resolve(null), 800)),
   ]);
 
@@ -83,7 +71,7 @@ router.get('/', async (req, res) => {
     moodLabel,
     nowPlaying: np,
     queue,
-    weather: parseWeather(weatherStr),
+    weather: weather ? {temp:Math.round(weather.tempC)+'°',desc:conditions(weather.code)[1]} : null,
   });
 });
 

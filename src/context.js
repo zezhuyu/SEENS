@@ -2,7 +2,8 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { getSessionMessages, getRecentPlays, peekNext, getQueueTracks, getPref, getSessionSuggestions, getRecentCrossSessionSuggestions, getCrossSessionSuggestions, getRecentFeedback, getArtistFeedback, getRecentSkips, getSessionMood, getSessionContext, getTemporalPlaysProfile } from './state.js';
-import { getWeatherContext } from './weather.js';
+import { getWeather, cachedWeather } from './weather.js';
+import { listeningNow, listeningProfile } from './listening.js';
 import { getLocation } from './location.js';
 import { readUserFile, readUserJSON } from './paths.js';
 import { pluginSystemContext } from './plugin-runner.js';
@@ -58,7 +59,7 @@ export async function buildSystemPrompt(triggerType = 'user-chat', { agentMode =
   const now = new Date();
   // Seed is fixed for the whole session so recommendations stay tonally consistent.
   const { seed, lens } = getSessionMood();
-  const userLocation = getLocation();
+  const userLocation = listeningNow()?.area ? null : getLocation();
   const envParts = [
     `Current time: ${now.toLocaleString('en-US', { weekday: 'long', hour: '2-digit', minute: '2-digit' })}`,
     `Season: ${getSeason(now)}`,
@@ -69,10 +70,11 @@ export async function buildSystemPrompt(triggerType = 'user-chat', { agentMode =
 
   // Weather (async, non-blocking — falls back gracefully)
   const [weather, calendarContext] = await Promise.all([
-    getWeatherContext().catch(() => null),
+    getWeather().catch(() => null),
     getCalendarContext().catch(() => null),
   ]);
-  if (weather) envParts.push(`Weather: ${weather}`);
+  envParts.push(listeningProfile(weather,getPref('mood.energy','auto')).description);
+  envParts.push('Use conditions and listening context as soft musical cues. Respect explicit requests. Do not announce private places or infer a driver or an indoor location.');
   const env = envParts.join('\n');
 
   // Fragment 4 — Now playing + queue order (used for both display and conversational grounding)
@@ -258,6 +260,8 @@ export function buildFastSystemPrompt(triggerType = 'user-chat', { rerankerRefer
   const environment = [
     now.toLocaleString('en-US', { weekday: 'long', hour: '2-digit', minute: '2-digit' }),
     getSeason(now),
+    listeningNow()?.area ? '' : getLocation(),
+    listeningProfile(cachedWeather(),getPref('mood.energy','auto')).description,
     `trigger=${triggerType}`,
     `session mood=${seed}; ${lens}`,
     `energy=${getPref('mood.energy', 'auto')}`,

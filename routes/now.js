@@ -1,7 +1,15 @@
+import { stories, savedStory } from '../src/song-story.js';
 import express from 'express';
 import db, { getRecentPlays, peekNext } from '../src/state.js';
 
 const router = express.Router();
+
+// Reading research never starts a new search for an arbitrary client-supplied ID.
+router.get('/story/:id', async (req, res) => {
+  const entry = stories.get(req.params.id);
+  const story = entry?.story ?? await savedStory(req.params.id);
+  res.set('Cache-Control','no-store').json({ status:story ? 'ready' : (entry?.status ?? 'missing'), story });
+});
 
 router.get('/', (req, res) => {
   const [lastPlayed] = getRecentPlays(1);

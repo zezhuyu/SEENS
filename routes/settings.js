@@ -1,11 +1,15 @@
+import { listeningNow, updateListening } from '../src/listening.js';
+import { clearWeatherCache, getWeather } from '../src/weather.js';
 import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { execFileSync } from 'child_process';
-import { getPref, setPref, clearQueue, setSessionStart, getSessionContext, getSessionMood, getSessionMoodLabel } from '../src/state.js';
+import { savedStory, openingFor, stories } from '../src/song-story.js';
+import { synthesize } from '../src/tts.js';
+import { getPref, setPref, peekNext, getRecentPlays, clearQueue, setSessionStart, getSessionContext, getSessionMood, getSessionMoodLabel } from '../src/state.js';
 import { AGENT_NAMES, getActiveAgentName, agentStatus, agentReset } from '../src/ai/index.js';
-import { isRerankerEnabled, enableReranker, disableReranker, isSubprocessRunning, getHealth as getRerankerHealth, seedPlaylist, seedLibrary } from '../src/reranker.js';
+import { refreshPreferenceReference, isRerankerEnabled, enableReranker, disableReranker, isSubprocessRunning, getHealth as getRerankerHealth, seedPlaylist, seedLibrary } from '../src/reranker.js';
 import { reloadSchedule, regenerateSchedule } from '../src/scheduler.js';
 import { broadcast } from '../src/ws-broadcast.js';
 import { ensureUserDir, userPath, readUserFile, readUserJSON } from '../src/paths.js';
@@ -107,24 +111,35 @@ router.get('/', (req, res) => {
     energy:      getPref('mood.energy',    'auto'),
     prompt:      getPref('user.prompt',    ''),
     location:    getPref('user.location',  ''),
+    autoLocation: getPref('user.location.auto',''),
     workMin:     parseInt(getPref('session.workMin', '45')),
     restMin:     parseInt(getPref('session.restMin', '5')),
-    chatSpeak:   getPref('tts.chatSpeak',  '1') !== '0',
     ttsProvider,
     availableAgents: AGENT_NAMES,
   });
 });
 
+// Session-only area and movement. Saved place coordinates stay on the device.
+router.post('/listening', (req,res)=>{
+  const before = listeningNow();
+  if (!updateListening(req.body ?? {})) return res.sendStatus(400);
+  const after = listeningNow();
+  if (before?.area !== after?.area || before?.place !== after?.place) {
+    getWeather().then(()=>refreshPreferenceReference()).catch(()=>{});
+  }
+  res.sendStatus(204);
+});
+
 // POST /api/settings — update prefs
 router.post('/', (req, res) => {
-  const { 'tts.voice': voice, 'mood.energy': energy, prompt, workMin, restMin, location, chatSpeak } = req.body;
+  const { 'tts.voice': voice, 'mood.energy': energy, prompt, workMin, restMin, location } = req.body;
   if (voice      !== undefined) setPref('tts.voice',       voice);
   if (energy     !== undefined) setPref('mood.energy',     energy);
   if (prompt     !== undefined) setPref('user.prompt',     prompt);
-  if (chatSpeak  !== undefined) setPref('tts.chatSpeak',   chatSpeak ? '1' : '0');
   if (location !== undefined) {
     const loc = location.trim();
     setPref('user.location', loc);
+    clearWeatherCache();
     setPref('user.location.pinned', loc ? '1' : '');
   }
   if (workMin  !== undefined) setPref('session.workMin', String(parseInt(workMin) || 45));
@@ -541,7 +556,7 @@ router.post('/queue/clear', (req, res) => {
 });
 
 // POST /api/settings/session/start — mark session start so the DJ remembers all instructions from it
-router.post('/session/start', (req, res) => {
+router.post('/session/start', async (req, res) => {
   const now = Math.floor(Date.now() / 1000);
   const startedAt = parseInt(getPref('session.started_at', '0')) || 0;
   const age = startedAt > 0 ? now - startedAt : null;
@@ -549,9 +564,35 @@ router.post('/session/start', (req, res) => {
   console.log(`[SessionStart] request clientId=${req.body?.clientId ?? 'unknown'} requestId=${req.body?.requestId ?? 'unknown'} active=${active} startedAt=${startedAt || 'none'} ageSec=${age ?? 'none'}`);
   if (active) {
     console.warn('[SessionStart] duplicate start ignored — preserving current listening session and queue');
+    // Rejoining must not regenerate the playlist or consume the next track twice.
+    let intro;
+    if (req.body?.introduce === true) {
+      const saved = req.body.resume;
+      const song = saved?.session === startedAt ? saved.song : null;
+      const validId = typeof song?.videoId === 'string' && /^[\w-]{11}$/.test(song.videoId);
+      const story = validId ? await savedStory(song.videoId) : null;
+      // Research may still be pending. Only speak names known to the server.
+      const resume = story ?? (validId && getRecentPlays(10).find(p =>
+        p.played_at >= startedAt && p.title === song.title && p.artist === song.artist));
+      const next = peekNext(1)[0];
+      const track = resume
+        ? {title:resume.title, artist:resume.artist, videoId:song.videoId, streamUrl:'/api/stream/'+song.videoId}
+        : next && {title:next.resolved_title ?? next.title, artist:next.resolved_artist ?? next.artist, videoId:next.video_id};
+      if (track?.title) {
+        stories.prime(track, resume ? next : peekNext(2)[1]);
+        const say = await openingFor(track, resume ? story : await savedStory(track.videoId));
+        const voice = await synthesize(say).catch(err => {
+          console.warn('[SessionStart] rejoin speech unavailable:',err.message);
+          return null;
+        });
+        intro = {say, ttsUrl:voice?.url, track, resume:!!resume};
+      }
+    }
     return res.json({
       ok: true,
+      intro,
       alreadyActive: true,
+      startedAt,
       mood: {
         ...getSessionMood(),
         label: getSessionMoodLabel(),
@@ -566,6 +607,7 @@ router.post('/session/start', (req, res) => {
   broadcast('session-started', { reason: 'explicit-tune-in' });
   res.json({
     ok: true,
+    startedAt: Number(getPref('session.started_at')),
     mood: {
       ...getSessionMood(),
       label: getSessionMoodLabel(),

@@ -1,16 +1,23 @@
+import { cachedWeather, getWeather } from './weather.js';
+import { listeningProfile } from './listening.js';
+import { stories, storyContext, isStoryQuestion, savedStory, openingFor } from './song-story.js';
 import { generate, getActiveAgentName, isAgentActive, cancelCurrentCall } from './ai/index.js';
-import { rerank, findSimilar, getCachedPreferenceReference, recommend, isRerankerEnabled } from './reranker.js';
+import { freshTracks, sessionMix, songKey } from './session-mix.js';
+import { REFERENCE_SIZE, rerank, findSimilar, getCachedPreferenceReference, recommend, isRerankerEnabled } from './reranker.js';
 import { buildFastSystemPrompt, buildSystemPrompt } from './context.js';
 import { buildCachedRerankerSessionWithFallback } from './fast-dj-prompt.js';
 import { synthesize } from './tts.js';
-import { addMessage, enqueue, enqueueNext, hydrateQueuedTracks, recordSuggestions, getPref, setPref, setSessionContext, setSessionStart, getRecentPlays, getRecentCrossSessionSuggestions, getSessionSuggestions, peekNext } from './state.js';
+import { addMessage, enqueue, enqueueNext, hydrateQueuedTracks, recordSuggestions, getPref, setPref, setSessionContext, setSessionStart, getSessionMood, getQueueTracks, getRecentFeedback, getRecentSkips, getRecentPlays, getRecentCrossSessionSuggestions, getSessionSuggestions, peekNext } from './state.js';
 import { broadcast, deliver } from './ws-broadcast.js';
 import { resolveTracksOrdered, resolveTracksProgressively } from '../music/resolver.js';
-import { prewarmCache } from '../routes/stream-audio.js';
+import { readUserJSON } from './paths.js';
+import { getSpotifyCharts } from '../music/spotify.js';
+import { spotifyMix } from '../music/spotify-mix.js';
+import { prewarmTracks } from '../routes/stream-audio.js';
 import { callPlugin } from './plugin-runner.js';
-import { appendWikipediaFact, fetchDirectTrackContext, fetchTrackContext } from './track-context.js';
+import { fetchSongDetail } from './track-context.js';
 import { alignIntroToFirstTrack, getTtsDeliveryPolicy, shouldRewriteMusicIntro } from './intro-policy.js';
-import { resolveQueueIntent } from './playback-policy.js';
+import { resolveQueueIntent, playbackCommand, allowDjSpeech } from './playback-policy.js';
 import { isAcceptedTuneIn } from './tune-in-policy.js';
 
 // Truncate large text fields in plugin data before sending to the AI.
@@ -32,13 +39,6 @@ function trimPluginData(data) {
   return data;
 }
 
-// Simple command patterns that don't need AI
-const DIRECT_COMMANDS = [
-  { pattern: /^(next|skip)$/i, action: 'next' },
-  { pattern: /^(pause|stop)$/i, action: 'pause' },
-  { pattern: /^(resume|play)$/i, action: 'resume' },
-];
-
 // Prevent concurrent AI calls — codex CLI cannot safely run in parallel.
 let aiCallInFlight = false;
 let aiCallGeneration = 0;
@@ -48,6 +48,7 @@ export async function handleInput(input, triggerType = 'user-chat', {
   clientId = null,
   requestId = null,
   recordUserMessage = true,
+  playingVideoId = null,
 } = {}) {
   const trimmed = input.trim();
   console.log(`[Router:${triggerType}] input received clientId=${clientId ?? 'unknown'} requestId=${requestId ?? 'unknown'} text=${JSON.stringify(trimmed.slice(0, 120))}`);
@@ -64,11 +65,10 @@ export async function handleInput(input, triggerType = 'user-chat', {
   }
 
   // Direct command — no AI needed
-  for (const cmd of DIRECT_COMMANDS) {
-    if (cmd.pattern.test(trimmed)) {
-      broadcast('command', { action: cmd.action });
-      return { action: cmd.action, say: null };
-    }
+  const action = triggerType === 'user-chat' && playbackCommand(trimmed);
+  if (action) {
+    deliver('command', { action, requestId }, { clientId });
+    return { action, say:null };
   }
 
   if (aiCallInFlight) {
@@ -159,9 +159,50 @@ export async function handleInput(input, triggerType = 'user-chat', {
     console.log(`[Router:${triggerType}] similar-request — injecting active song into prompt: "${earlyActiveSong.title}"`);
   }
 
+  const askingAboutSong = triggerType === 'user-chat' && !isTuneInRequest && isStoryQuestion(trimmed);
+  if (askingAboutSong) {
+    const entry = stories.get(playingVideoId);
+    const notes = entry?.story ?? await savedStory(playingVideoId);
+    const song = entry?.track ?? notes ?? earlyActiveSong;
+    effectiveInput = [
+      trimmed,
+      song && 'The player is on ' + JSON.stringify({title:song.title,artist:song.artist}) + '. Use that for "this song" only.',
+      storyContext(notes) || 'No verified story available yet. Say when details are unknown. Distinguish interpretation from documented intent. Never invent scenes or credits.',
+      'Answer conversationally in 2–4 sentences. No playlist changes, plugins or quoted lyrics. Return play:[], candidates:[], playIntent:"end".',
+    ].filter(Boolean).join('\n');
+  }
+
   const agentName = getActiveAgentName();
   const useFastDjPath = agentName === 'codex' && (triggerType === 'user-chat' || triggerType === 'auto-refill');
-  const rerankerReference = useFastDjPath ? getCachedPreferenceReference(3) : [];
+  const autonomous = isTuneInRequest || triggerType !== 'user-chat';
+  const recent = autonomous ? getRecentPlays(50) : [];
+  const { seed, lens } = getSessionMood();
+  if (!cachedWeather()) await Promise.race([getWeather().catch(()=>null), new Promise(r=>setTimeout(r,350))]);
+  const profile = listeningProfile(cachedWeather(),getPref('mood.energy','auto'));
+  const mix = {
+    profile,
+    seed: [getPref('session.started_at', '0'), seed, lens,profile.place,profile.code].join('/'),
+    recent,
+    blocked: autonomous ? [
+      ...getQueueTracks(), ...recent, ...getRecentSkips(100),
+      ...getRecentFeedback(500).filter(track => track.rating === 'dislike'),
+      ...getSessionSuggestions(), ...getRecentCrossSessionSuggestions(30, 1000),
+    ] : [],
+  };
+  const reference = getCachedPreferenceReference(REFERENCE_SIZE);
+  const isAutoRefill = triggerType === 'auto-refill';
+  const spotify = (isTuneInRequest || isAutoRefill) && getPref('spotify.access_token')
+    ? spotifyMix({
+        charts: await getSpotifyCharts(),
+        library: readUserJSON('playlists.json') ?? [],
+        discoveries: readUserJSON('discoveries.json') ?? [],
+        reference,
+      }, mix)
+    : [];
+  if (abortIfStale()) return { ignored: true };
+  const spotifyFirst = spotify.length >= 3;
+  const picks = spotifyFirst ? spotify : autonomous ? sessionMix(reference, 8, mix) : reference;
+  const rerankerReference = useFastDjPath ? picks.slice(0, 3) : [];
   const systemPrompt = useFastDjPath
     ? buildFastSystemPrompt(triggerType, {
         rerankerReference,
@@ -171,50 +212,26 @@ export async function handleInput(input, triggerType = 'user-chat', {
   console.log(`[Router:${triggerType}] start → recommendation path (${agentName})`);
 
   let djResponse;
-  const isCachedRerankerRequest = isTuneInRequest || triggerType === 'auto-refill';
-  const cachedReference = isCachedRerankerRequest ? getCachedPreferenceReference(12) : [];
-  const blockedCachedTracks = isCachedRerankerRequest
-    ? [...getSessionSuggestions(), ...getRecentCrossSessionSuggestions(30, 1000)]
-    : [];
-  let cachedSession = isCachedRerankerRequest
-    ? buildCachedRerankerSessionWithFallback(cachedReference, blockedCachedTracks, 8)
+  // Alternate DJ and ranker refills only when Spotify has too few fresh tracks.
+  const preferDiscovery = !spotifyFirst && isAutoRefill && getPref('session.last_cached', '0') === '1';
+  let cachedSession = (isTuneInRequest || isAutoRefill)
+    ? buildCachedRerankerSessionWithFallback(picks, [], 8)
     : null;
-  let cachedWikipediaContext = null;
-  if (cachedSession && isTuneInRequest) {
-    const wikiSelectionBudgetMs = Math.max(0, Number(process.env.DJ_WIKI_SELECTION_BUDGET_MS ?? 1600));
-    const contexts = await Promise.race([
-      Promise.all(cachedSession.play.map(track =>
-        fetchDirectTrackContext(track.title, track.artist ?? '').catch(() => null))),
-      new Promise(resolve => setTimeout(() => resolve([]), wikiSelectionBudgetMs)),
-    ]);
-    const contextualIndex = contexts.findIndex(Boolean);
-    if (contextualIndex >= 0) {
-      cachedWikipediaContext = contexts[contextualIndex];
-      if (contextualIndex > 0) {
-        const [contextualTrack] = cachedSession.play.splice(contextualIndex, 1);
-        cachedSession.play.unshift(contextualTrack);
-      }
-      cachedSession.play = cachedSession.play.slice(0, 5);
-      const first = cachedSession.play[0];
-      cachedSession.say = `Starting with ${first.title}${first.artist ? ` by ${first.artist}` : ''}, selected from your current preference profile.`;
-      console.log(`[Router:${triggerType}] ${ts()} Wikipedia-ready reranker pick — "${first.title}" by "${first.artist ?? ''}"`);
-    } else {
-      cachedSession.play = cachedSession.play.slice(0, 5);
-    }
-  }
-  if (cachedSession && triggerType === 'auto-refill') {
+  if (spotifyFirst) cachedSession.reason = 'Spotify recommendations with YouTube audio';
+  if (cachedSession && isTuneInRequest) cachedSession.play = cachedSession.play.slice(0, 5);
+  if (cachedSession && isAutoRefill) {
     cachedSession = {
       ...cachedSession,
       say: '',
       playIntent: 'end',
-      reason: 'Cached personalized reranker refill',
+      reason: spotifyFirst ? cachedSession.reason : 'Cached personalized reranker refill',
     };
   }
-  const usedCachedRerankerSession = !!cachedSession;
+  let usedCachedSession = !!cachedSession && !preferDiscovery;
   try {
-    if (cachedSession) {
+    if (usedCachedSession) {
       djResponse = cachedSession;
-      console.log(`[Router:${triggerType}] ${ts()} cached reranker session ready — ${djResponse.play.length} tracks; AI call skipped`);
+      console.log(`[Router:${triggerType}] ${ts()} ${cachedSession.reason} ready — ${djResponse.play.length} tracks; AI call skipped`);
     } else {
       djResponse = await generate(systemPrompt, effectiveInput);
       console.log(`[Router:${triggerType}] ${ts()} AI pass-1 done`);
@@ -224,7 +241,14 @@ export async function handleInput(input, triggerType = 'user-chat', {
     if (abortIfStale()) return { ignored: true };
   } catch (err) {
     console.error(`[Router:${triggerType}] ${ts()} AI error:`, err.message);
-    return { error: err.message };
+    if (!preferDiscovery || !cachedSession) return { error: err.message };
+    if (abortIfStale()) return { ignored: true };
+    djResponse = cachedSession;
+    usedCachedSession = true;
+  }
+
+  if (askingAboutSong) {
+    djResponse = { ...djResponse, play:[], candidates:[], playIntent:'end', pluginCall:null, pluginAction:null };
   }
 
   // ── Plugin two-pass ─────────────────────────────────────────────────────────
@@ -438,6 +462,32 @@ export async function handleInput(input, triggerType = 'user-chat', {
     broadcast('session-context', { context: djResponse.sessionContext });
   }
 
+  // Protect the no-ranker and timeout paths before starting resolution.
+  if (autonomous && !usedCachedSession && !djResponse.pluginAction && djResponse.play?.length) {
+    const count = djResponse.play.length;
+    const eligibleSongs = response => freshTracks([
+      ...(response.play ?? []), ...(response.candidates ?? []),
+    ], mix.blocked);
+    let eligible = eligibleSongs(djResponse);
+    if (!eligible.length && cachedSession) {
+      djResponse = cachedSession;
+      usedCachedSession = true;
+      eligible = cachedSession.play;
+    } else if (!eligible.length) {
+      try {
+        djResponse = await generate(systemPrompt, effectiveInput + '\nAll previous choices were repeats. Pick different songs by different artists.');
+      } catch (err) {
+        return { error: err.message };
+      }
+      if (abortIfStale()) return { ignored: true };
+      eligible = eligibleSongs(djResponse);
+      if (!eligible.length) return { error: 'No fresh tracks available for this session.' };
+    }
+    const play = sessionMix(eligible, count, { seed: mix.seed, recent });
+    const selected = new Set(play.map(songKey));
+    djResponse = { ...djResponse, play, candidates: eligible.filter(t => !selected.has(songKey(t))) };
+  }
+
   // Note: finalSay may be corrected after resolve — message stored after resolve step
 
   // ── Resolve tracks + TTS + reranker all in parallel ──────────────────────────
@@ -445,24 +495,12 @@ export async function handleInput(input, triggerType = 'user-chat', {
   // Plugin tracks (audioUrl already resolved) are skipped — no point reranking.
   const hasMusicCandidates = djResponse.play?.length > 0 && !djResponse.pluginAction;
   const hasTracks = djResponse.play?.length > 0;
-  const chatSpeakOn = getPref('tts.chatSpeak', '1') !== '0';
-  const isAutoRefill = triggerType === 'auto-refill';
   // Auto-refills queue tracks silently — TTS fires via the transition mechanism (pendingIntroTTS)
   // when the last current song is nearly done. Generating it here would race and steal the intro.
-  const shouldSynthesize = !!djResponse.say && (hasTracks || chatSpeakOn) && !isAutoRefill;
-  const enrichMusicIntros = process.env.DJ_ENRICH_INTRO === '1';
-  const fastWikipedia = triggerType === 'user-chat';
-
-  // ── Track context (Wikipedia) ────────────────────────────────────────────────
-  // Kicked off immediately after the AI call so it runs in parallel with reranking
-  // and resolution (~5-15s). By intro-generation time it's already done (<1s fetch).
-  // Only for spoken intros; skip plugin tracks (they have their own audio/content).
-  const _ctxSeed = djResponse.play?.[0];
-  const trackContextPromise = ((fastWikipedia || enrichMusicIntros) && shouldSynthesize && _ctxSeed && !djResponse.pluginCall?.plugin)
-    ? (cachedWikipediaContext
-        ? Promise.resolve(cachedWikipediaContext)
-        : fetchTrackContext(_ctxSeed.title, _ctxSeed.artist ?? '').catch(() => null))
-    : Promise.resolve(null);
+  const shouldSynthesize = !!djResponse.say && allowDjSpeech(triggerType, isTuneInRequest) && !isAutoRefill;
+  const introSeed = djResponse.play?.[0];
+  const detailPromise = shouldSynthesize && introSeed && !djResponse.pluginCall?.plugin && !isAutoRefill
+    ? fetchSongDetail(introSeed).catch(() => null) : Promise.resolve(null);
 
   // Active song resolved early (before generate()) — reuse here with full camelCase shape.
   const activeSong = earlyActiveSong ? {
@@ -474,8 +512,7 @@ export async function handleInput(input, triggerType = 'user-chat', {
 
   // ── Expand candidate pool for reranker ────────────────────────────────────────
   // Merge play + candidates (DJ nominates extra songs without speaking about them).
-  // play[0] is the song the DJ announced in say — it stays locked as first track.
-  // The reranker freely reorders play[1:] + candidates and we take the best subset.
+  // The intro is aligned to the winning track after resolution.
   //
   // When the model returns no candidates (gpt-5.4-mini often ignores the instruction),
   // auto-supplement from the DB using findSimilar on play[0] so the reranker always
@@ -487,7 +524,7 @@ export async function handleInput(input, triggerType = 'user-chat', {
     const fresh = extraCandidates.filter(t => !seen.has(`${t.title}___${t.artist ?? ''}`));
     rerankerPool = [...rerankerPool, ...fresh];
     console.log(`[Router:${triggerType}] ${ts()} reranker pool: ${rerankerPool.length} (${djResponse.play?.length ?? 0} play + ${fresh.length} candidates)`);
-  } else if (hasMusicCandidates && isRerankerEnabled() && triggerType !== 'user-chat') {
+  } else if (hasMusicCandidates && !usedCachedSession && isRerankerEnabled() && triggerType !== 'user-chat') {
     // Model returned no candidates — auto-expand the pool so the reranker has
     // enough songs to score. Run both DB sources in parallel (fast KNN lookups,
     // no model inference) and merge unique results.
@@ -546,25 +583,14 @@ export async function handleInput(input, triggerType = 'user-chat', {
     }
   }
 
-  // Deduplicate pool by (title, artist) before sending — multiple DB supplement
-  // passes can add the same song more than once, causing the reranker to rank
-  // duplicates highly and flood the final playlist with the same track.
-  {
-    const seenPool = new Set();
-    rerankerPool = rerankerPool.filter(t => {
-      const k = `${t.title ?? ''}___${t.artist ?? ''}`;
-      if (seenPool.has(k)) return false;
-      seenPool.add(k);
-      return true;
-    });
-  }
+  rerankerPool = freshTracks(rerankerPool, mix.blocked);
 
   // Decide whether the taste reranker should run.
   //   • Background auto-fill / DJ recommendation → always rerank (improves variety)
   //   • user-chat (any kind) → skip taste reranker; the DJ's picks and the
   //     findSimilar enrichment above already serve the user's explicit intent.
   const shouldRerank = hasMusicCandidates && isRerankerEnabled() &&
-    triggerType !== 'user-chat' && !usedCachedRerankerSession;
+    triggerType !== 'user-chat' && !usedCachedSession;
 
   // Reranker is optional. Give it a short foreground budget; if it is cold,
   // unavailable, crashed, or slow, keep the DJ-generated playlist/intro instead
@@ -596,7 +622,7 @@ export async function handleInput(input, triggerType = 'user-chat', {
       })
     : Promise.resolve(null);
 
-  const progressiveResolution = (triggerType === 'user-chat' || usedCachedRerankerSession) && hasMusicCandidates
+  const progressiveResolution = (triggerType === 'user-chat' || usedCachedSession) && hasMusicCandidates
     ? resolveTracksProgressively(djResponse.play)
     : null;
   const resolvePromise = progressiveResolution
@@ -635,7 +661,6 @@ export async function handleInput(input, triggerType = 'user-chat', {
   const RERANK_MAX_RETRIES = 3;
   const _thresholdRaw = getPref('reranker.score_threshold', null);
   const scoreThreshold = _thresholdRaw !== null ? parseFloat(_thresholdRaw) : null;
-  const _songKey = t => `${t.title ?? ''}___${t.artist ?? ''}`;
 
   function _applyThreshold(ranked) {
     if (!ranked?.length) return [];
@@ -666,7 +691,7 @@ export async function handleInput(input, triggerType = 'user-chat', {
     // Retry loop: only for background triggers (not user-chat, where the user explicitly asked)
     const canRetry = triggerType !== 'user-chat' && scoreThreshold !== null;
     if (qualifiedFill.length === 0 && canRetry) {
-      const rejectedSongs = new Set(rerankerPool.map(_songKey));
+      const rejectedSongs = new Set(rerankerPool.map(songKey));
       let retries = 1;
 
       while (retries < RERANK_MAX_RETRIES && qualifiedFill.length === 0) {
@@ -685,14 +710,13 @@ export async function handleInput(input, triggerType = 'user-chat', {
           console.warn(`[Router:${triggerType}] retry AI call failed:`, err.message);
           break;
         }
-        const retryExtraCandidates = retryDjResponse.candidates ?? [];
-        let retryPool = retryDjResponse.play ?? [];
-        if (retryExtraCandidates.length > 0) {
-          const seenRetry = new Set(retryPool.map(_songKey));
-          retryPool = [...retryPool, ...retryExtraCandidates.filter(t => !seenRetry.has(_songKey(t)))];
+        const retryPool = freshTracks([
+          ...(retryDjResponse.play ?? []), ...(retryDjResponse.candidates ?? []),
+        ], mix.blocked).filter(t => !rejectedSongs.has(songKey(t)));
+        if (!retryPool.length) {
+          retries++;
+          continue;
         }
-        // Remove already-rejected songs from pool
-        retryPool = retryPool.filter(t => !rejectedSongs.has(_songKey(t)));
 
         const retryRanked = await rerank(retryPool).catch(() => null);
         if (retryRanked?.length) {
@@ -702,14 +726,14 @@ export async function handleInput(input, triggerType = 'user-chat', {
             console.log(`[Router:${triggerType}] ${ts()} retry ${retries} succeeded — ${qualifiedFill.length} songs above threshold`);
           }
         }
-        for (const t of retryPool) rejectedSongs.add(_songKey(t));
+        for (const t of retryPool) rejectedSongs.add(songKey(t));
         retries++;
       }
 
       // DB fallback: ask reranker to recommend from its own library
       if (qualifiedFill.length === 0) {
         console.log(`[Router:${triggerType}] ${ts()} all retries exhausted — falling back to reranker DB recommendation`);
-        const dbSongs = await recommend(playLen).catch(() => null);
+        const dbSongs = freshTracks(await recommend(Math.max(REFERENCE_SIZE, playLen)).catch(() => null) ?? [], mix.blocked);
         if (dbSongs?.length) {
           qualifiedFill = dbSongs.map(s => ({ title: s.title, artist: s.artist, source: s.source ?? 'any', reranker_score: s.reranker_score }));
           dbFallbackSongs = qualifiedFill;   // flag for re-resolve after loop
@@ -721,40 +745,7 @@ export async function handleInput(input, triggerType = 'user-chat', {
       }
     }
 
-    // Rebuild final play list directly from reranker order, deduped by (title, artist)
-    // so a song that appears multiple times in the ranked output only plays once.
-    const seenFinal = new Set();
-    const dedupedFill = qualifiedFill.filter(t => {
-      const k = `${t.title ?? ''}___${t.artist ?? ''}`;
-      if (seenFinal.has(k)) return false;
-      seenFinal.add(k);
-      return true;
-    });
-
-    // AI-sourced quota enforcement: the reranker scores by taste-vector similarity,
-    // which always favours known library tracks over fresh AI-curated picks (source:"any").
-    // Result without this: AI-curated songs lose every head-to-head and never make the
-    // final playLen cut, so the playlist is 100% library recycling.
-    //
-    // Fix: guarantee at least AI_MIN_NEW slots go to source:"any" tracks.
-    // We pull them from the full reranker pool (before the playLen slice) so they are
-    // still ordered by their reranker score — just rescued from below the cut-line.
-    const AI_MIN_NEW = 3;  // at least 3 of playLen songs must be fresh AI discoveries
-    let finalPlay = dedupedFill.slice(0, playLen);
-    const aiCount = finalPlay.filter(t => t.source === 'any').length;
-    if (aiCount < AI_MIN_NEW) {
-      // Collect AI-sourced tracks from the reranker pool that didn't make the cut
-      const inFinal = new Set(finalPlay.map(t => `${t.title ?? ''}___${t.artist ?? ''}`));
-      const aiRescued = qualifiedFill
-        .filter(t => t.source === 'any' && !inFinal.has(`${t.title ?? ''}___${t.artist ?? ''}`))
-        .slice(0, AI_MIN_NEW - aiCount);
-      if (aiRescued.length > 0) {
-        // Replace the lowest-scoring library tracks at the tail to keep playLen constant
-        finalPlay = [...finalPlay.slice(0, playLen - aiRescued.length), ...aiRescued];
-        console.log(`[Router:${triggerType}] ${ts()} AI-sourced quota: rescued ${aiRescued.length} source:any tracks (had ${aiCount}/${AI_MIN_NEW} minimum)`);
-      }
-    }
-
+    const finalPlay = sessionMix(qualifiedFill, playLen, mix);
     finalDjResponse = { ...finalDjResponse, play: finalPlay };
     finalRanked = ranked;
 
@@ -789,7 +780,7 @@ export async function handleInput(input, triggerType = 'user-chat', {
       if (abortIfStale()) return { ignored: true };
       addToQueue(resolvedTracks);
       console.log(`[Router:${triggerType}] ${ts()} final reranked resolve done — ${resolvedTracks.length}/${djResponse.play?.length ?? 0} tracks queued (intent=${intent})`);
-      prewarmCache(resolvedTracks.map(t => t.videoId));
+      prewarmTracks(resolvedTracks);
     } catch (err) {
       console.warn(`[Router:${triggerType}] ${ts()} final reranked resolve failed:`, err.message);
       try { addToQueue(djResponse.play.map(t => ({ source: t.source ?? 'any', title: t.title, artist: t.artist ?? '', uri: null }))); } catch {}
@@ -829,13 +820,14 @@ export async function handleInput(input, triggerType = 'user-chat', {
           requestId,
         }, { clientId });
       }
-      prewarmCache(resolvedTracks.map(t => t.videoId));
+      prewarmTracks(resolvedTracks);
       if (progressiveResolution) {
         progressiveResolution.all.then(allTracks => {
           if (abortIfStale()) return;
           const remaining = allTracks.slice(1).filter(Boolean);
           hydrateQueuedTracks(remaining);
-          prewarmCache(remaining.map(track => track.videoId));
+          if (intent === 'now' && remaining.length) stories.prime(resolvedTracks[0], remaining[0]);
+          prewarmTracks(remaining);
           console.log(`[Router:${triggerType}] ${ts()} background resolve done — ${remaining.length}/${Math.max(0, (djResponse.play?.length ?? 1) - 1)} remaining tracks hydrated`);
         }).catch(err => {
           console.warn(`[Router:${triggerType}] background resolve failed:`, err.message);
@@ -850,32 +842,29 @@ export async function handleInput(input, triggerType = 'user-chat', {
     try { addToQueue(djResponse.play.map(t => ({ source: t.source ?? 'any', title: t.title, artist: t.artist ?? '', uri: null }))); } catch {}
   }
 
-  // Always record every suggested track (play + candidates) so the dedup list stays accurate.
-  // Candidates are included because the reranker sees them — if they're not blocked, the AI
-  // will keep generating the same candidate pool session after session.
-  // Use resolved titles when available (more canonical); fall back to the raw AI suggestion.
-  const tracksToRecord = [
-    ...(progressiveResolution ? (djResponse.play ?? []) :
-      (resolvedTracks.length > 0 ? resolvedTracks : (djResponse.play ?? []))),
-    ...(djResponse.candidates ?? []),
-  ];
+  if ((isTuneInRequest || isAutoRefill) && resolvedTracks.length) {
+    setPref('session.last_cached', usedCachedSession ? '1' : '0');
+  }
+
+  // Unselected candidates were never offered to the listener. Keep them eligible.
+  // Remember the requested metadata as well as any differing provider titles.
+  const tracksToRecord = freshTracks([
+    ...(djResponse.play ?? []),
+    ...resolvedTracks.map(t => ({ ...t, title: t.resolvedTitle ?? t.title, artist: t.resolvedArtist ?? t.artist })),
+  ]);
   try { recordSuggestions(tracksToRecord); } catch (err) {
     console.warn(`[Router:${triggerType}] recordSuggestions failed:`, err.message);
   }
 
-  // The first PLAYABLE track — may differ from resolvedTracks[0] if YouTube failed for track[0].
-  // The frontend auto-skips tracks with no streamUrl, so the DJ must announce what will actually play.
-  const firstPlayable = resolvedTracks.find(t => t.streamUrl || t.videoId) ?? resolvedTracks[0] ?? null;
-  const firstTrack = firstPlayable;
-
-  if (resolvedTracks[0] && firstPlayable && firstPlayable !== resolvedTracks[0]) {
-    console.log(`[Router:${triggerType}] ${ts()} play[0] unresolvable — firstTrack shifted to "${firstPlayable.resolvedTitle ?? firstPlayable.title}"`);
+  // Recovery keeps the first queued song selected while looking for audio.
+  const firstTrack = resolvedTracks[0] ?? null;
+  if (firstTrack && intent === 'now') {
+    stories.prime(firstTrack, resolvedTracks.find(t => t !== firstTrack && t.videoId));
   }
 
   // Final DJ intro must be based on the actual queued order, not the AI's
   // pre-rerank guess. If the reranker changed the session, ask the DJ to write a
   // fresh intro from the resolved/reranked playlist, then synthesize that text.
-  // Also enriches the intro with Wikipedia background on the first track when available.
   let finalSay = djResponse.say;
   let ttsUrl = null;
   let finalSayChanged = false;
@@ -888,18 +877,16 @@ export async function handleInput(input, triggerType = 'user-chat', {
     .map(trackForIntro)
     .filter(t => t.title);
 
-  const playlistChangedAfterDjDraft = !!finalRanked?.length ||
-    (resolvedTracks[0] && firstPlayable && firstPlayable !== resolvedTracks[0]);
+  const playlistChangedAfterDjDraft = !!finalRanked?.length;
 
-  // Await the Wikipedia fetch (started in parallel with reranking — should already be done)
-  const wikiBudgetMs = Math.max(0, Number(process.env.DJ_WIKI_BUDGET_MS ?? 900));
-  const trackContext = fastWikipedia
-    ? await Promise.race([
-        trackContextPromise,
-        new Promise(resolve => setTimeout(() => resolve(null), wikiBudgetMs)),
-      ])
-    : await trackContextPromise;
-  if (trackContext) console.log(`[Router:${triggerType}] ${ts()} track context ready (${trackContext.length} chars)`);
+  const opening = firstTrack && intent === 'now' && firstTrack.source !== 'plugin' && shouldSynthesize
+    ? {...trackForIntro(firstTrack),videoId:firstTrack.videoId} : null;
+  const saved = opening?.videoId
+    ? stories.get(opening.videoId)?.story ?? await savedStory(opening.videoId) : null;
+  const readyStory = saved && saved.title === opening.title && saved.artist === opening.artist ? saved : null;
+  const detail = opening && !readyStory && opening.title === introSeed?.title && opening.artist === introSeed?.artist
+    ? await Promise.race([detailPromise, new Promise(resolve=>setTimeout(()=>resolve(null),900))]) : null;
+  const trackContext = storyContext(readyStory) || detail;
 
   const needsIntroRewrite = shouldRewriteMusicIntro({
     firstTrack,
@@ -951,22 +938,19 @@ export async function handleInput(input, triggerType = 'user-chat', {
       console.warn(`[Router:${triggerType}] enriched-intro AI call failed:`, err.message);
       return null;
     });
-    if (introResponse?.say) {
+    if (introResponse?.say && !/…|\.\.\.|Wikipedia notes/i.test(introResponse.say) &&
+        /[.!?。！？]["'”’」]?$/u.test(introResponse.say.trim())) {
       finalSay = introResponse.say;
       finalSayChanged = true;
       console.log(`[Router:${triggerType}] ${ts()} enriched intro — say="${finalSay.slice(0, 120)}"`);
     }
   }
 
-  // Default fast path: use the exact Wikipedia response without another model
-  // round-trip. The optional DJ_ENRICH_INTRO mode above keeps the authored rewrite.
-  if (fastWikipedia && trackContext && !enrichMusicIntros) {
-    const enriched = appendWikipediaFact(finalSay, trackContext);
-    if (enriched.changed) {
-      finalSay = enriched.say;
-      finalSayChanged = true;
-      console.log(`[Router:${triggerType}] ${ts()} Wikipedia fact appended without AI pass-2`);
-    }
+  if (opening && (isTuneInRequest || usedCachedSession || (!finalSayChanged && (readyStory || detail)))) {
+    const intro = await openingFor(opening, readyStory, detail, finalSay);
+    if (abortIfStale()) return { ignored: true };
+    finalSayChanged ||= intro !== finalSay;
+    finalSay = intro;
   }
 
   // Safety net: if the generated intro still does not name the actual first

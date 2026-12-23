@@ -2,8 +2,24 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>SEENS — Taste Widget</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Seens Radio" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="theme-color" content="#090909" />
+  <title>Seens Radio</title>
+  <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
+  <link rel="manifest" href="./manifest.json" />
+  <script src="./base-path.js"></script>
+  <script src="./now-playing.js"></script>
+  <script src="./listening.js"></script>
+  <script>
+    if (!window.__electron__?.isElectron && 'serviceWorker' in navigator) {
+      navigator.serviceWorker.register('./sw.js').catch(console.warn);
+    }
+  </script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600&family=JetBrains+Mono:wght@300;400;500&display=swap" rel="stylesheet">
@@ -106,7 +122,7 @@ body {
   transition: width .35s cubic-bezier(.3,.7,.3,1), height .35s cubic-bezier(.3,.7,.3,1);
 }
 .widget.mini     { width:340px; height:260px; }
-.widget.expanded { width:440px; height:min(780px, calc(100dvh - 40px)); }
+
 .widget.mini .tab-panel,.widget.mini .footer,.widget.mini .categories { display:none; }
 .widget.mini .hero { flex:1 1 auto; display:flex; flex-direction:column; justify-content:center; padding:10px 20px; text-align:center; border-bottom:0; }
 .widget.mini .hero-status { display:flex; margin-bottom:8px; }
@@ -284,8 +300,27 @@ body {
 .return-to-work .rtw-btn:hover { opacity:0.82; }
 .widget .hero,.widget .player,.widget .tab-panel,.widget .footer,.widget .categories,.widget .dj-bar { transition:opacity .45s cubic-bezier(.3,.7,.3,1); }
 .widget.resting .hero,.widget.resting .player,.widget.resting .tab-panel,.widget.resting .footer,.widget.resting .categories,.widget.resting .dj-bar { opacity:0; }
+.gallery { background:#151515; color:#fff }
+.gallery-frame { position:relative; flex:1; min-height:0; overflow:hidden; background:none; color:inherit; border:0; padding:0; cursor:zoom-in }
+.gallery-frame img { position:absolute; inset:0; width:100%; height:100% }
+.gallery-backdrop { object-fit:cover; filter:blur(30px); transform:scale(1.18); opacity:.5 }
+.gallery-footer { flex:none; padding:16px; text-align:center }
+.gallery-title { font-size:clamp(19px,3vh,26px); font-weight:500; line-height:1.14; text-wrap:balance }
+.gallery-credit { margin:6px 0 10px; color:#ddd; font-size:16px }
+.gallery .art-actions { max-width:480px; margin:auto }
+.gallery .art-actions button { min-height:44px; padding:6px; border-radius:22px; font-size:16px; background:#333; color:white; border:0 }
+.gallery .art-actions button.primary { background:#faf8f3; color:#202020 }
+.gallery .art-actions button:first-child { flex:.65 }
+@media (orientation:landscape) and (max-height:550px) {
+  .gallery { flex-direction:row }
+  .gallery-footer { width:30%; align-self:center; padding:10px }
+  .gallery .art-actions { flex-direction:column }
+}
 .art-tabs { display:flex; gap:0; padding:12px 18px 0; border-bottom:0.5px solid var(--line-soft); flex-shrink:0; }   
 .art-tab { appearance:none; background:transparent; border:0; padding:8px 0; margin-right:22px; color:var(--ink-3); font-family:var(--font-mono); font-size:10.5px; letter-spacing:0.14em; text-transform:uppercase; cursor:pointer; border-bottom:1.5px solid transparent; margin-bottom:-0.5px; transition:color .15s; }
+.mobile-radio .art-tab { font-size:14px; letter-spacing:0; min-height:44px; margin-right:16px }
+.art-reveal:has(.art-tabs) .art-image { max-height:35vh }
+.art-reveal:has(.art-tabs) .art-image img { max-height:35vh }
 .art-tab:hover { color:var(--ink-2); }
 .art-tab.active { color:var(--ink); border-bottom-color:var(--accent); }
 .art-image { position:relative; overflow:hidden; flex-shrink:0; max-height:55vh; display:flex; align-items:center; justify-content:center; background:var(--surface-2); }
@@ -403,7 +438,24 @@ body {
 .notif-toast-msg { font-size:11px; color:var(--ink-2); line-height:1.4; }
 .notif-toast-close { flex-shrink:0; background:none; border:none; color:var(--ink-3); cursor:pointer; padding:0; line-height:1; display:flex; align-items:center; }
 .notif-toast-close:hover { color:var(--ink); }
+/* Fill the web viewport, keeping interactive elements clear of the notch. */
+html:not(.electron) body { display: block; min-height: 0; height: 100vh; height: 100dvh; }
+html:not(.electron) #root { width: 100%; height: 100%; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; }
+html:not(.electron) .widget.expanded {
+  width: 100%; height: 100%; border-radius: 0; box-shadow: none; transition: none;
+  padding-block: env(safe-area-inset-top) env(safe-area-inset-bottom);
+}
+html:not(.electron) .widget.expanded > :is(.settings-panel, .art-reveal, .return-to-work, .art-transition) {
+  padding-block: inherit; padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
+}
+@media (display-mode: standalone) {
+  html:not(.electron) .widget.expanded::after {
+    content: ""; position: absolute; inset: 0 0 auto; height: env(safe-area-inset-top);
+    background: linear-gradient(#111b, transparent); pointer-events: none; z-index: 60;
+  }
+}
 </style>
+<link rel="stylesheet" href="./styles/mobile-radio.css">
 
 <script src="https://unpkg.com/react@18.3.1/umd/react.development.js" crossorigin></script>
 <script src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.development.js" crossorigin></script>
@@ -423,7 +475,10 @@ const fmtDuration = (s) => { const m = Math.floor(s / 60); return `${pad2(m)}:${
 const fmtDate = (d) => {
   const days = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
   const months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
-  return `${days[d.getDay()]} · ${d.getDate()} ${months[d.getMonth()]} ${d.getFullYear()}`;
+  return <span className="clock-date">
+    <span className="clock-weekday">{days[d.getDay()]} · </span>
+    {d.getDate()} {months[d.getMonth()]}<span className="clock-year"> {d.getFullYear()}</span>
+  </span>;
 };
 const fmtTime = (s) => { if (!isFinite(s) || isNaN(s)) return '--:--'; const m = Math.floor(s / 60); return `${m}:${pad2(Math.floor(s % 60))}`; };
 
@@ -487,15 +542,42 @@ function ReturnToWork({ onReturn }) {
   );
 }
 
+function GalleryView({piece, onNext, onReturn, onAbout}) {
+  const [zoom, setZoom] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const src = '.' + piece.imageUrl;
+  return (
+    <div className="art-reveal gallery">
+      <button className="gallery-frame" aria-label={failed ? 'Show another' : zoom ? 'View full artwork' : 'Zoom in'}
+        onClick={failed ? onNext : () => setZoom(!zoom)}>
+        {failed ? 'Image unavailable · Show another' : <>
+          <img className="gallery-backdrop" src={src} alt=""/>
+          <img className="gallery-work" src={src} alt={piece.title} onError={()=>setFailed(true)}
+            style={{objectFit:zoom?'cover':'contain'}}/>
+        </>}
+      </button>
+      <div className="gallery-footer">
+        <div className="gallery-title">{piece.title}</div>
+        <div className="gallery-credit">{piece.artist} · {piece.year}</div>
+        <div className="art-actions">
+          <button onClick={onAbout}>About</button>
+          <button onClick={onNext}>Show another</button>
+          <button className="primary" onClick={onReturn}>Back to work</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 // ── ArtReveal ────────────────────────────────────────────────────────────────
 function ArtReveal({ piece, loading, onDismiss, onReturn, onNext }) {
-  const [tab, setTab] = useState('about');
+  const [tab, setTab] = useState('view');
   const [chatMsgs, setChatMsgs] = useState([]);
   const [chatBusy, setChatBusy] = useState(false);
   const [draft, setDraft] = useState('');
   const scrollRef = useRef(null);
 
-  useEffect(() => { setChatMsgs([]); setTab('about'); }, [piece?.title]);
+  useEffect(() => { setChatMsgs([]); setTab('view'); }, [piece?.title]);
   useEffect(() => {
     if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
   }, [chatMsgs, chatBusy, tab]);
@@ -524,7 +606,7 @@ function ArtReveal({ piece, loading, onDismiss, onReturn, onNext }) {
   if (loading || !piece) {
     return (
       <div className="art-reveal">
-        <div className="art-image" style={{ background: 'linear-gradient(160deg,#1a1d2a 0%,#2a2d3a 100%)' }}>
+        <div className="art-image" style={{ height:60 }}>
           <button className="art-close" onClick={onDismiss}><Icon.Close/></button>
         </div>
         <div className="art-body" style={{ alignItems:'center', justifyContent:'center', gap:16 }}>
@@ -541,11 +623,11 @@ function ArtReveal({ piece, loading, onDismiss, onReturn, onNext }) {
   if (piece._error) {
     return (
       <div className="art-reveal">
-        <div className="art-image" style={{ background: 'linear-gradient(160deg,#1a1d2a 0%,#2a2d3a 100%)' }}>
+        <div className="art-image" style={{ height:60 }}>
           <button className="art-close" onClick={onDismiss}><Icon.Close/></button>
         </div>
         <div className="art-body" style={{ alignItems:'center', justifyContent:'center', gap:16 }}>
-          <div style={{ color:'var(--ink-3)', fontSize:'12px', textAlign:'center' }}>Couldn't load a recommendation right now.</div>
+          <div style={{ color:'var(--ink-3)', fontSize:'12px', textAlign:'center' }}>{piece._error === 'No readable article available.' ? 'No readable article available. Try another artwork.' : 'Couldn’t load a recommendation right now.'}</div>
           <div className="art-actions">
             <button onClick={onNext}>Try again</button>
             <button className="primary" onClick={onReturn}>Back to work</button>
@@ -555,6 +637,9 @@ function ArtReveal({ piece, loading, onDismiss, onReturn, onNext }) {
     );
   }
 
+  if (piece.gallery && tab === 'view') return (
+    <GalleryView key={piece.title} piece={piece} onNext={onNext} onReturn={onReturn} onAbout={()=>setTab('about')}/>
+  );
   const suggestions = [
     piece.artist ? `Who was ${piece.artist.split(' ').slice(-1)[0]}?` : 'What is the source?',
     'Why does this matter?',
@@ -566,33 +651,24 @@ function ArtReveal({ piece, loading, onDismiss, onReturn, onNext }) {
       <div className="art-image" style={{ background: piece.bg, position:'relative', overflow:'hidden' }}>
         {piece.imageUrl && (
           <img
-            src={piece.imageUrl}
+            src={piece.gallery ? '.' + piece.imageUrl : piece.imageUrl}
             alt={piece.title}
             style={{ width:'100%', height:'100%', objectFit:'contain', opacity:0.9 }}
             onError={e => { e.target.style.display='none'; }}
           />
         )}
-        <span className="cat-badge" style={{ zIndex:1 }}>{piece.cat}</span>
+        <span className="cat-badge" style={{ zIndex:1 }}>{piece.medium || piece.cat}</span>
         <button className="art-close" style={{ zIndex:1 }} onClick={onDismiss}><Icon.Close/></button>
         {!piece.imageUrl && <div className="placeholder-label">{piece.title}</div>}
       </div>
       <div className="art-tabs">
-        <button className={`art-tab ${tab==='about'?'active':''}`} onClick={() => setTab('about')}>About</button>
+        {piece.cat === 'Story' && <button className="art-tab" onClick={onReturn}>Back to work</button>}
+        {piece.gallery && <button className="art-tab" onClick={()=>setTab('view')}>Artwork</button>}
+        <button className={`art-tab ${tab!=='ask'?'active':''}`} onClick={() => setTab('about')}>About</button>
         <button className={`art-tab ${tab==='ask'?'active':''}`} onClick={() => setTab('ask')}>Ask AI</button>
       </div>
-      {tab === 'about' && (
+      {tab !== 'ask' && (
         <div className="art-body">
-          <div style={{ display:'flex', alignItems:'center', justifyContent:'space-between' }}>
-            <div className="art-rest-note"><Icon.Sparkle/> You've been focused a while — take 5.</div>
-            <div style={{ display:'flex', alignItems:'center', gap:5, fontFamily:'var(--font-mono)', fontSize:'9px', letterSpacing:'0.12em', textTransform:'uppercase', color:'var(--accent)', opacity:0.8 }}>
-              <span className="equalizer" style={{ display:'flex', gap:2 }}>
-                <span style={{ width:2, height:8, background:'var(--accent)', borderRadius:1, animation:'eq1 1.1s ease-in-out infinite' }}/>
-                <span style={{ width:2, height:5, background:'var(--accent)', borderRadius:1, animation:'eq2 1.3s ease-in-out infinite' }}/>
-                <span style={{ width:2, height:10, background:'var(--accent)', borderRadius:1, animation:'eq1 0.9s ease-in-out infinite' }}/>
-              </span>
-              DJ intro
-            </div>
-          </div>
           <div>
             <div className="art-title">{piece.title}</div>
             {(piece.artist || piece.year || piece.source) && (
@@ -603,8 +679,11 @@ function ArtReveal({ piece, loading, onDismiss, onReturn, onNext }) {
             )}
           </div>
           <div className="art-caption">{piece.caption}</div>
-          {piece.story && <div className="art-caption" style={{ color:'var(--ink-2)', fontSize:'12px' }}>{piece.story}</div>}
-          <div className="art-fact">{piece.fact}</div>
+          {piece.story && <div className="art-caption">{piece.story}</div>}
+          {piece.take && <div className="art-caption"><strong style={{color:'var(--accent)',display:'block'}}>My take</strong>{piece.take}</div>}
+          {piece.fact && <div className="art-fact">{piece.fact}</div>}
+          {piece.gallery && <button className="settings-btn" onClick={()=>onNext('Story')}>Tell me a story</button>}
+          {piece.gallery && <a href={piece.url} target="_blank" rel="noopener noreferrer" style={{color:'var(--accent)'}}>View at The Met ↗</a>}
           {piece.audioUrl && (
             <div style={{ marginTop:6, width:'100%' }}>
               <audio controls src={piece.audioUrl} style={{ width:'100%' }} />
@@ -671,7 +750,7 @@ function ArtReveal({ piece, loading, onDismiss, onReturn, onNext }) {
 }
 
 // ── SettingsPanel ────────────────────────────────────────────────────────────
-function SettingsPanel({ open, onClose, restIntervalMin, setRestIntervalMin, restDurationMin, setRestDurationMin, sysAudioDevice, setSysAudioDevice, pluginsVersion }) {
+function SettingsPanel({ listener, listening, autoplay, setAutoplay, clockLyrics, setClockLyrics, open, onClose, sessionActions, restIntervalMin, setRestIntervalMin, restDurationMin, setRestDurationMin, sysAudioDevice, setSysAudioDevice, pluginsVersion }) {
   const [s, setS]           = useState(null);   // server settings
   const [auth, setAuth]     = useState({});
   const [sysDevices, setSysDevices]     = useState(null);  // macOS audio output list
@@ -688,6 +767,8 @@ function SettingsPanel({ open, onClose, restIntervalMin, setRestIntervalMin, res
   const [routinesDraft, setRoutinesDraft]           = useState('');
   const [moodRulesDraft, setMoodRulesDraft]         = useState('');
   const [tasteDraft, setTasteDraft]                 = useState('');
+  const [locating, setLocating] = useState(false);
+  const [locationStatus, setLocationStatus] = useState('');
   const [locationDraft, setLocationDraft]           = useState('');
 
   const [plugins, setPlugins]                       = useState([]);
@@ -744,6 +825,7 @@ function SettingsPanel({ open, onClose, restIntervalMin, setRestIntervalMin, res
       setMoodRulesDraft(moodRes.status === 'fulfilled' ? (moodRes.value.content ?? '') : '');
       setTasteDraft(tasteRes.status === 'fulfilled' ? (tasteRes.value.content ?? '') : '');
       setLocationDraft(settings.location ?? '');
+      setLocationStatus('');
 
       setPlugins(pluginsRes.status === 'fulfilled' ? pluginsRes.value : []);
       setMusicConnectors(connectorsRes.status === 'fulfilled' ? connectorsRes.value : []);
@@ -774,7 +856,6 @@ function SettingsPanel({ open, onClose, restIntervalMin, setRestIntervalMin, res
     }
     if ('tts.voice'   in patch) body['tts.voice']   = patch['tts.voice'];
     if ('mood.energy' in patch) body['mood.energy']  = patch['mood.energy'];
-    if ('chatSpeak'   in patch) body.chatSpeak       = patch.chatSpeak;
     fetch('/api/settings', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body) });
   };
 
@@ -803,8 +884,55 @@ function SettingsPanel({ open, onClose, restIntervalMin, setRestIntervalMin, res
     fetch('/api/settings/taste', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ content: tasteDraft }) });
   };
 
-  const saveLocation = () => {
-    fetch('/api/settings', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ location: locationDraft }) });
+  const saveLocation = async (city) => {
+    const location = city.trim();
+    try {
+      const response = await fetch('/api/settings', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({location})});
+      if (!response.ok) throw Error();
+      setLocationDraft(location);
+      setS(prev=>({...prev,location}));
+      setLocationStatus(location ? 'City saved for weather and music.' : 'Using the Mac’s approximate location.');
+      window.dispatchEvent(new Event('seens-location'));
+    } catch { setLocationStatus('Could not save your city. Try again.'); }
+  };
+  const detectCity = async () => {
+    if (!window.isSecureContext) {
+      setLocationStatus('Open the HTTPS version of Seens Radio to detect your city, or enter it here.');
+      return;
+    }
+    if (!navigator.geolocation) { setLocationStatus('Location unavailable. Type a city instead.'); return; }
+    setLocating(true);
+    setLocationStatus('Finding your city…');
+    let position;
+    try {
+      // Request directly from the tap. City detection only needs approximate location.
+      position = await new Promise((resolve,reject) =>
+        navigator.geolocation.getCurrentPosition(resolve,reject,{enableHighAccuracy:false,timeout:10000,maximumAge:60000}));
+    } catch (error) {
+      const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) ||
+        (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+      if (error.code === 1 || error.name === 'NotAllowedError') {
+        setLocationStatus(ios
+          ? 'Location denied. In Settings → Privacy & Security → Location Services, allow Seens Radio or Safari Websites while using the app. Tap Detect again, or enter a city and tap Save.'
+          : 'Location denied. Allow location for this site and tap Detect again, or enter a city and tap Save.');
+      } else {
+        setLocationStatus(error.code === 3 ? 'Location timed out. Tap Detect to retry or enter a city.' : 'Location unavailable. Check Location Services or enter a city.');
+      }
+      setLocating(false);
+      return;
+    }
+    try {
+      const {coords} = position;
+      const query = new URLSearchParams({lat:coords.latitude.toFixed(2),lon:coords.longitude.toFixed(2),format:'json',zoom:'10'});
+      const response = await fetch('https://nominatim.openstreetmap.org/reverse?'+query,{signal:AbortSignal.timeout(8000)});
+      if (!response.ok) throw Error();
+      const {address} = await response.json();
+      const city = address?.city || address?.town || address?.village || address?.county;
+      if (!city) throw Error();
+      await saveLocation([city,address.country].filter(Boolean).join(', '));
+    } catch {
+      setLocationStatus('Location received, but the city lookup failed. Enter a city and tap Save.');
+    } finally { setLocating(false); }
   };
 
   const saveTimer = (workMin, restMin) => {
@@ -1030,6 +1158,73 @@ function SettingsPanel({ open, onClose, restIntervalMin, setRestIntervalMin, res
       </div>
       <div className="settings-scroll">
 
+        {homeScreen && <div className="settings-section">
+          <div className="settings-section-label">Playback</div>
+          <label className="settings-row">
+            <span className="settings-row-label">Autoplay next song</span>
+            <input type="checkbox" checked={autoplay} onChange={e=>{
+              setAutoplay(e.target.checked);
+              localStorage.setItem('autoNext',e.target.checked?'1':'0');
+            }}/>
+          </label>
+          <p className="clock-hint">After Tune In, let the DJ take you from one song to the next.</p>
+        </div>}
+
+        {!isElectronApp && <div className="settings-section">
+          <div className="settings-section-label">Full-screen clock</div>
+          <label className="settings-row">
+            <span className="settings-row-label">Show lyrics under song title</span>
+            <input type="checkbox" checked={clockLyrics} onChange={e=>{
+              setClockLyrics(e.target.checked);
+              localStorage.setItem('clockLyrics',e.target.checked?'1':'0');
+            }}/>
+          </label>
+          <p className="clock-hint">Double-tap the clock to expand or return. Lyrics appear when synced lines are available.</p>
+        </div>}
+
+        <div className="settings-section location-settings">
+          <div className="settings-section-label">Location</div>
+          {!isElectronApp && <>
+            <label className="settings-row">
+              <span className="settings-row-label">Update location each song</span>
+              <input type="checkbox" checked={listening.enabled} onChange={()=>listener.refresh('toggle')}/>
+            </label>
+            <div className="settings-row-sub">The DJ gets your listening setting and approximate weather area. Saved places stay on this device.</div>
+            <label className="settings-row">
+              <span className="settings-row-label">Listening setting</span>
+              <select value={listening.mode} onChange={e=>listener.refresh('mode',e.target.value)}>
+                <option value="auto">Automatic</option><option value="road">On the road</option>
+                <option value="room">Room</option><option value="home">Home</option>
+                <option value="office">Office</option><option value="school">School</option>
+              </select>
+            </label>
+            <div className="settings-row-sub listening-status" role="status">{listening.status}</div>
+            {(listening.enabled || listening.places.length>0) && <div className="saved-places">
+              {['Home','Office','School'].map(name=>{
+                const key = name.toLowerCase();
+                const saved = listening.places.includes(key);
+                return <div key={key} className="settings-row">
+                  <span className="settings-row-label">{name}</span>
+                  <button className="settings-btn" disabled={listening.busy || (!saved && !listening.enabled)}
+                    aria-label={(saved?'Forget ':'Save current location as ')+name}
+                    onClick={()=>listener.refresh(saved?'forget':'save',key)}>{saved?'Forget':'Save here'}</button>
+                </div>
+              })}
+            </div>}
+          </>}
+          <div className="settings-row">
+            <label className="settings-row-label" htmlFor="radio-city">Weather city</label>
+            <button className="settings-btn" disabled={locating} onClick={detectCity}>{locating?'Locating…':'Detect'}</button>
+          </div>
+          <form onSubmit={e=>{ e.preventDefault(); saveLocation(locationDraft); }}>
+            <input id="radio-city" autoComplete="address-level2" className="settings-input" type="text"
+              placeholder={s.autoLocation || 'Enter city'} disabled={locating} value={locationDraft}
+              onChange={e=>{setLocationDraft(e.target.value); setLocationStatus('')}}/>
+            <button className="settings-btn" disabled={locating || locationDraft === (s.location ?? '')}>Save</button>
+          </form>
+          <div className="settings-row-sub" role="status">{locationStatus || 'Detect once with OpenStreetMap or enter a city for weather and music.'}</div>
+        </div>
+        {sessionActions}
         {/* Session Timer */}
         <div className="settings-section">
           <div className="settings-section-label">Session Timer</div>
@@ -1312,16 +1507,6 @@ function SettingsPanel({ open, onClose, restIntervalMin, setRestIntervalMin, res
               {voiceOptions.map(v => <option key={v} value={v}>{voiceLabel(v)}</option>)}
             </select>
           </div>
-          <div className="settings-row">
-            <div className="settings-row-label">Speak answers</div>
-            <label style={{ display:'flex', alignItems:'center', gap:8, cursor:'pointer' }}>
-              <input type="checkbox"
-                checked={s.chatSpeak !== false}
-                onChange={e => save({ chatSpeak: e.target.checked })}
-                style={{ accentColor:'var(--accent)', width:14, height:14 }}/>
-              <span style={{ fontSize:12, color:'var(--ink-2)' }}>DJ reads chat answers aloud</span>
-            </label>
-          </div>
           <div className="settings-row" style={{ alignItems:'flex-start', flexDirection:'column', gap:8 }}>
             <div className="settings-row-label">Energy</div>
             <div className="settings-chips">
@@ -1392,50 +1577,9 @@ function SettingsPanel({ open, onClose, restIntervalMin, setRestIntervalMin, res
           </div>
         </div>
 
-        {/* Context — weather + calendars */}
+        {/* Calendars */}
         <div className="settings-section">
           <div className="settings-section-label">Context</div>
-          <div className="settings-row" style={{ flexDirection:'column', alignItems:'stretch', gap:6 }}>
-            <div style={{ display:'flex', alignItems:'center', justifyContent:'space-between' }}>
-              <div className="settings-row-label">Location</div>
-              <button className="settings-btn" style={{ fontSize:'9px' }} onClick={() => {
-                const saveLocation = loc => {
-                  setLocationDraft(loc);
-                  fetch('/api/settings', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ location: loc }) });
-                };
-                const fromServer = () =>
-                  fetch('/api/location').then(r => r.ok ? r.json() : null).then(data => {
-                    if (!data || data.error) return;
-                    const city = data.city || '';
-                    const country = data.country || '';
-                    const loc = city ? `${city}${country ? ', ' + country : ''}` : (data.lat != null ? `${Number(data.lat).toFixed(3)},${Number(data.lon).toFixed(3)}` : '');
-                    if (loc) saveLocation(loc);
-                  }).catch(() => {});
-                // Try accurate GPS/Wi-Fi via browser geolocation first (triggers macOS permission dialog)
-                if (navigator.geolocation) {
-                  navigator.geolocation.getCurrentPosition(({ coords }) => {
-                    const { latitude: lat, longitude: lon } = coords;
-                    fetch(`https://nominatim.openstreetmap.org/reverse?lat=${lat}&lon=${lon}&format=json`, { headers: { 'User-Agent': 'SeensRadio/1.0' } })
-                      .then(r => r.json())
-                      .then(geo => {
-                        const city = geo.address?.city || geo.address?.town || geo.address?.village || geo.address?.county || '';
-                        const country = geo.address?.country || '';
-                        saveLocation(city ? `${city}${country ? ', ' + country : ''}` : `${lat.toFixed(3)},${lon.toFixed(3)}`);
-                      })
-                      .catch(() => saveLocation(`${lat.toFixed(4)},${lon.toFixed(4)}`));
-                  }, fromServer, { timeout: 10000 });
-                } else {
-                  fromServer();
-                }
-              }}>Detect →</button>
-            </div>
-            <div className="settings-row-sub">Auto-detected or type a city — used for weather-aware playlists</div>
-            <input className="settings-input" style={{ width:'100%' }}
-              type="text" placeholder="Detecting…"
-              value={locationDraft}
-              onChange={e => setLocationDraft(e.target.value)}
-              onBlur={saveLocation}/>
-          </div>
           {[
             { key:'google',    icon:<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="18" height="18"><path d="M18.316 5.684H24v12.632h-5.684z" fill="#4285F4"/><path d="M5.684 18.316v5.684h12.632v-5.684z" fill="#34A853"/><path d="M0 18.316v3.157C0 23.058.942 24 2.526 24h3.158v-5.684z" fill="#188038"/><path d="M24 5.684V2.527C24 .941 23.058 0 21.474 0h-3.158v5.684z" fill="#1967D2"/><path d="M18.316 0H5.684v5.684h12.632z" fill="#4285F4"/><path d="M0 5.684v12.632h5.684V5.684z" fill="#4285F4"/><path d="M5.684 5.684h12.632v12.632H5.684z" fill="white"/><path d="M5.684 0H2.526C.942 0 0 .942 0 2.526v3.158h5.684z" fill="#1967D2"/><path d="M9.103 15.3c-.32-.216-.541-.532-.66-.951l.74-.305a1.03 1.03 0 0 0 .272.493c.153.156.34.234.557.234.222 0 .413-.082.573-.246.16-.164.24-.37.24-.617 0-.253-.084-.46-.252-.623-.168-.163-.38-.244-.633-.244h-.428v-.73h.385c.22 0 .405-.07.558-.21a.695.695 0 0 0 .228-.534.66.66 0 0 0-.202-.499.727.727 0 0 0-.524-.193.762.762 0 0 0-.496.17.99.99 0 0 0-.294.437l-.731-.305c.105-.298.298-.554.578-.768.28-.214.619-.321 1.015-.321.304 0 .576.06.816.183.24.122.43.29.565.505.136.215.204.456.204.723 0 .272-.064.505-.191.7a1.26 1.26 0 0 1-.489.446v.047c.24.1.432.254.578.464.147.21.22.455.22.737 0 .28-.071.534-.213.759a1.46 1.46 0 0 1-.59.524c-.251.125-.535.188-.852.188-.38.001-.709-.107-.988-.323zm4.96.238-1.578-3.3-.008.005.01-.024-.77.44-.365-.637 1.313-.756h.717l1.456 3.273z" fill="#4285F4"/></svg>, name:'Google Calendar',    hint:'Reads today\'s events to inform playlist mood' },
             { key:'microsoft', icon:<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 48 48"><path fill="#40c4ff" d="M31.323,8.502L7.075,23.872l-2.085-3.29v-2.835c0-1.032,0.523-1.994,1.389-2.556l14.095-9.146c2.147-1.393,4.914-1.394,7.061-0.001L31.323,8.502z"/><path fill="#1976d2" d="M27.317,5.911c0.073,0.043,0.145,0.088,0.217,0.135l11,7.136L11.259,30.47l-4.185-6.603l20.017-12.713C28.988,9.95,29.071,7.241,27.317,5.911z"/><path fill="#0d47a1" d="M22.142,33.771L11.26,30.47l23.136-14.666c1.949-1.235,1.944-4.08-0.009-5.308l-0.104-0.065l0.3,0.186l7.041,4.568c0.866,0.562,1.389,1.524,1.389,2.556v2.744L22.142,33.771z"/><path fill="#29b6f6" d="M20.886,43h15.523c3.646,0,6.602-2.956,6.602-6.602V17.797c0,1.077-0.554,2.079-1.466,2.652l-23.09,14.498c-1.246,0.782-2.001,2.15-2.001,3.62C16.454,41.016,18.438,43,20.886,43z"/><path fill="#80d8ff" d="M27.198,42.999H11.589c-3.646,0-6.602-2.956-6.602-6.602V17.783c0,1.076,0.552,2.076,1.461,2.649l23.067,14.543c1.263,0.796,2.029,2.185,2.029,3.678C31.544,41.053,29.598,42.999,27.198,42.999z"/><path fill="#1565c0" d="M6.453,23h10.094C18.454,23,20,24.546,20,26.453v10.094C20,38.454,18.454,40,16.547,40H6.453C4.546,40,3,38.454,3,36.547V26.453C3,24.546,4.546,23,6.453,23z"/><path fill="#fff" d="M11.453,36.518c-1.4,0-2.55-0.452-3.449-1.355c-0.899-0.903-1.348-2.082-1.348-3.537c0-1.536,0.456-2.778,1.369-3.726c0.913-0.949,2.107-1.423,3.584-1.423c1.396,0,2.532,0.454,3.408,1.362c0.881,0.908,1.321,2.105,1.321,3.591c0,1.527-0.456,2.758-1.369,3.692C14.061,36.053,12.889,36.518,11.453,36.518z M11.493,34.601c0.763,0,1.378-0.269,1.843-0.806c0.465-0.538,0.698-1.285,0.698-2.243c0-0.998-0.226-1.775-0.677-2.331c-0.452-0.556-1.055-0.833-1.809-0.833c-0.777,0-1.403,0.287-1.877,0.861c-0.474,0.569-0.711,1.323-0.711,2.263c0,0.953,0.237,1.707,0.711,2.263C10.145,34.326,10.752,34.601,11.493,34.601z"/></svg>, name:'Microsoft / Outlook', hint:'Reads today\'s events to inform playlist mood' },
@@ -1626,7 +1770,7 @@ function SettingsPanel({ open, onClose, restIntervalMin, setRestIntervalMin, res
 
       {/* API Keys popup — slides up as a bottom sheet over the settings panel */}
       {apiKeysOpen && (
-        <div onClick={e => { if (e.target === e.currentTarget) setApiKeysOpen(false); }}
+        <div className="credentials-sheet" onClick={e => { if (e.target === e.currentTarget) setApiKeysOpen(false); }}
           style={{ position:'absolute', inset:0, background:'rgba(0,0,0,0.55)', zIndex:50, display:'flex', flexDirection:'column', justifyContent:'flex-end' }}>
           <div style={{ background:'var(--surface)', borderRadius:'14px 14px 0 0', display:'flex', flexDirection:'column', maxHeight:'88%' }}>
             <div style={{ display:'flex', alignItems:'center', padding:'12px 16px 10px', borderBottom:'0.5px solid var(--line-soft)', flexShrink:0 }}>
@@ -1736,6 +1880,147 @@ function getClientId() {
   }
 }
 
+function RadioGlyph({size=28}) {
+  return <svg aria-hidden="true" viewBox="0 0 32 32" width={size} height={size} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+    <path d="M8 2l19 6"/><rect x="2" y="8" width="28" height="21" rx="3"/>
+    <path d="M22 13h4M22 17h4"/><circle cx="24" cy="23" r="1.4"/>
+    {[0,1,2,3,4].map(i => <path key={i} strokeDasharray=".1 3.4" d={`M${[9,7,5,7,9][i]} ${12+i*3}h${[5,9,13,9,5][i]}`}/>)}
+  </svg>;
+}
+
+function LiveLyrics({audioRef,track,visible,clockTarget}) {
+  const [data,setData] = useState({status:'searching'});
+  const [active,setActive] = useState(-1);
+  const lyricFill = useRef(null);
+  const [draftStatus,setDraftStatus] = useState('');
+  const draftRequest = useRef(null);
+  useEffect(()=>()=>draftRequest.current?.abort(),[]);
+  const transcribe = async () => {
+    const request = new AbortController();
+    draftRequest.current = request;
+    setDraftStatus('working');
+    try {
+      const res = await fetch('/api/stream/lyrics/transcribe/'+id,{method:'POST',signal:request.signal});
+      if (!res.ok) throw Error();
+      const {lines} = await res.json();
+      if (!lines?.length) throw Error();
+      setData({status:'synced',source:'AI draft',lines});
+      setDraftStatus('');
+    } catch { if (!request.signal.aborted) setDraftStatus('failed'); }
+  };
+  const list = useRef(null);
+  const title = track.resolvedTitle || track.resolved_title || track.title;
+  const artist = track.resolvedArtist || track.resolved_artist || track.artist || '';
+  const source = track.streamUrl || track.stream_url || track.previewUrl;
+  const id = source?.match(/\/api\/stream\/([\w-]{11})(?:\?|$)/)?.[1] || '';
+  const [delay,setDelay] = useState(() => Number(localStorage.getItem('lyrics-delay:'+id)) || 0);
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!title || (!artist && !id) || !source) { setData({status:'missing'}); return; }
+    const controller = new AbortController();
+    let timer;
+    const lookup = async () => {
+      if (controller.signal.aborted) return;
+      const duration = Number.isFinite(audio.duration) ? audio.duration : 0;
+      const params = new URLSearchParams({title,artist,id,duration});
+      try {
+        const response = await fetch('/api/stream/lyrics/lookup?'+params,{signal:controller.signal});
+        if (!response.ok) throw Error();
+        const value = await response.json();
+        if (controller.signal.aborted) return;
+        setData(value);
+        if (['searching','aligning'].includes(value.status)) timer = setTimeout(lookup,1500);
+      } catch {
+        if (!controller.signal.aborted) setData({status:'error'});
+      }
+    };
+    const start = () => { clearTimeout(timer); audio.removeEventListener('loadedmetadata',start); lookup(); };
+    if (audio.readyState >= 1) start();
+    else {
+      audio.addEventListener('loadedmetadata',start,{once:true});
+      timer = setTimeout(start,4000);
+    }
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+      audio.removeEventListener('loadedmetadata',start);
+    };
+  },[title,artist,source]);
+  useEffect(() => {
+    if ((!visible && !clockTarget) || !data.lines) return;
+    const audio = audioRef.current;
+    let frame;
+    const sync = () => {
+      cancelAnimationFrame(frame);
+      const time = audio.currentTime - delay;
+      const i = data.lines.findLastIndex(line => line.time != null && line.time <= time);
+      const line = data.lines[i];
+      const current = line && time-line.time < 12;
+      setActive(current ? i : -1);
+      // Paint from the media clock so seeking, pauses and rate changes stay in sync.
+      const fill = lyricFill.current;
+      if (current && line.words && fill && fill.dataset.line === String(i)) {
+        for (const [j,w] of line.words.entries()) {
+          const fraction = Math.min(1, Math.max(0, (time-w.start)/(w.end-w.start)));
+          const mark = fill.children[j];
+          const progress = (fraction*100).toFixed(2)+'%';
+          if (mark && mark.style.getPropertyValue('--sung') !== progress)
+            mark.style.setProperty('--sung',progress);
+        }
+      }
+      if (!audio.paused && !audio.ended) frame = requestAnimationFrame(sync);
+    };
+    sync();
+    const events = ['seeking','seeked','playing','pause','ended','timeupdate'];
+    events.forEach(name => audio.addEventListener(name,sync));
+    return () => {
+      cancelAnimationFrame(frame);
+      events.forEach(name => audio.removeEventListener(name,sync));
+    };
+  },[data.lines,delay,visible,clockTarget,active]);
+  useEffect(() => {
+    const box = list.current;
+    const row = box?.children[active];
+    if (row) box.scrollTop = row.offsetTop - (box.clientHeight-row.offsetHeight)/2;
+  },[active,visible,data.lines]);
+  const highlight = text => {
+    const words = data.lines?.[active]?.words;
+    if (!text || !words?.length) return text;
+    let cursor = 0;
+    return <strong ref={lyricFill} data-line={active} className="lyric-progress">{words.map(w => {
+      const gap = text.slice(cursor,w.from);
+      cursor = w.to;
+      return <React.Fragment key={w.from}>{gap}<mark className="lyric-word">{text.slice(w.from,w.to)}</mark></React.Fragment>;
+    })}{text.slice(cursor)}</strong>;
+  };
+  if (clockTarget) return ReactDOM.createPortal(highlight(data.lines?.[active]?.text || ''),clockTarget);
+  if (!visible) return null;
+  const adjust = value => {
+    const next = Math.max(-60,Math.min(60,value));
+    setDelay(next);
+    localStorage.setItem('lyrics-delay:'+id,String(next));
+  };
+  const status = {searching:'Looking for lyrics…', aligning:'Matching vocals to this recording…',
+    plain:'Lyrics only · timing unverified', missing:'No lyrics found for this track', error:'Lyrics unavailable right now'};
+  return <div className="lyrics">
+    <div className="lyric-tools">
+      {data.lines ? <>
+        <span>{data.source==='AI draft' ? 'AI draft · may be inaccurate' : 'Live · '+(data.source || 'LRCLIB')}</span>
+        <button onClick={()=>adjust(delay-.5)} aria-label="Show lyrics earlier">−</button>
+        <button onClick={()=>adjust(0)} aria-label="Reset lyric delay">{delay.toFixed(1)}s</button>
+        <button onClick={()=>adjust(delay+.5)} aria-label="Show lyrics later">+</button>
+      </> : draftStatus==='working' ? 'Transcribing this recording locally…' : <>
+        <span>{draftStatus==='failed' ? 'No usable transcript. Try again later.' : status[data.status]}</span>
+        {id && ['missing','error'].includes(data.status) && <button onClick={transcribe}>Transcribe locally</button>}
+      </>}
+    </div>
+    {data.lines ? <div className="lyric-lines" ref={list}>
+      {data.lines.map((line,i) => <button key={i} aria-current={active===i}
+        disabled={line.time==null} onClick={()=>{audioRef.current.currentTime=Math.max(0,line.time+delay)}}>{active===i ? highlight(line.text) || '♪' : line.text || '♪'}</button>)}
+    </div> : data.text && <div className="lyric-lines">{data.text}</div>}
+  </div>;
+}
+
 function SeensWidget({ size, setSize, dark, setDark, themeMode, setThemeMode, accent, volume, setVolume, restIntervalMin, setRestIntervalMin, restDurationMin, setRestDurationMin, categoryFilter, setCategoryFilter }) {
   // ── state
   const [now, setNow]                   = useState(new Date());
@@ -1757,7 +2042,47 @@ function SeensWidget({ size, setSize, dark, setDark, themeMode, setThemeMode, ac
   const [restPieceLoading, setRestPieceLoading] = useState(false);
   const prefetchedRestRef               = useRef(null); // { piece, ttsUrl } — pre-loaded before break
   const restSessionRef                  = useRef(0);    // incremented each time a rest begins; guards stale fetches
-  const [activeTab, setActiveTab]       = useState('queue');
+  const [activeTab, setActiveTab]       = useState(isElectronApp ? 'queue' : 'chat');
+  const [timerFace,setTimerFace] = useState(false);
+  const [bigClock,setBigClock] = useState(false);
+  const [autoplay,setAutoplay] = useState(()=>!homeScreen || localStorage.getItem('autoNext')!=='0');
+  const autoNext = useRef(autoplay);
+  autoNext.current = autoplay;
+  const [needsIntro,setNeedsIntro] = useState(false);
+  const resumeAfterIntro = useRef(null);
+  const launchSession = useRef(null);
+  const [needsPlay,setNeedsPlay] = useState(false);
+  const [clockLyrics,setClockLyrics] = useState(()=>localStorage.getItem('clockLyrics')==='1');
+  const [clockTarget,setClockTarget] = useState(null);
+  const playingSong = useRef(null);
+  const tapTimer = useRef(null);
+  useEffect(()=>()=>clearTimeout(tapTimer.current),[]);
+  useEffect(() => {
+    if (!bigClock || !navigator.wakeLock) return;
+    let lock, disposed = false;
+    async function keepAwake() {
+      if (document.hidden) return;
+      try {
+        const next = await navigator.wakeLock.request('screen');
+        if (disposed) next.release(); else lock = next;
+      } catch {}
+    }
+    keepAwake();
+    document.addEventListener('visibilitychange',keepAwake);
+    return () => { disposed = true; lock?.release(); document.removeEventListener('visibilitychange',keepAwake); };
+  },[bigClock]);
+  const [lyricTrack,setLyricTrack] = useState(null);
+  function tapClock() {
+    if (isElectronApp) return;
+    if (tapTimer.current) {
+      clearTimeout(tapTimer.current);
+      tapTimer.current = null;
+      setBigClock(v=>!v);
+      setTimerFace(false);
+      return;
+    }
+    tapTimer.current = setTimeout(()=>{ setTimerFace(v=>!v); tapTimer.current=null; },240);
+  }
   const [djMessages, setDjMessages]     = useState([]);
   const [djText, setDjText]             = useState('Waiting for DJ...');
   const [djAgent, setDjAgent]           = useState('');
@@ -1801,6 +2126,14 @@ function SeensWidget({ size, setSize, dark, setDark, themeMode, setThemeMode, ac
   const waitForInteractRef   = useRef(false);
   const wsRef                = useRef(null);
   const clientIdRef          = useRef(getClientId());
+  const [listener] = useState(()=>window.createListening(clientIdRef.current,state=>setListening(state)));
+  const [listening,setListening] = useState(listener.state);
+  useEffect(()=>{
+    if (isElectronApp || !started) return;
+    const visible = () => { if (!document.hidden) listener.refresh(); };
+    document.addEventListener('visibilitychange',visible);
+    return ()=>document.removeEventListener('visibilitychange',visible);
+  },[listener,started]);
   const activeRequestIdRef   = useRef(null);
   const reconnectDelayRef    = useRef(1000);
   const [notifications,    setNotifications]    = useState([]);
@@ -1851,10 +2184,12 @@ function SeensWidget({ size, setSize, dark, setDark, themeMode, setThemeMode, ac
     window.__electron__.setTrayStatus({ state, title, artist });
   }, [isElectron, playing, currentTrack]);
 
+  // Desktop keeps its separate one-time city fallback.
   // ── auto-detect location once on mount
   // Primary: navigator.geolocation (GPS/WiFi via macOS Location Services — accurate)
   // Fallback: server-side IP lookup
   useEffect(() => {
+    if (!isElectron) return;
     fetch('/api/settings')
       .then(r => r.ok ? r.json() : null)
       .then(s => {
@@ -1970,11 +2305,12 @@ function SeensWidget({ size, setSize, dark, setDark, themeMode, setThemeMode, ac
       try {
         const response = await fetch('/api/weather');
         const result = response.ok ? await response.json() : null;
-        if (result?.weather) setWeather(result.weather);
+        if (response.ok) setWeather(result?.weather ?? null);
       } catch {}
     };
 
     loadWeather();
+    window.addEventListener('seens-location',loadWeather);
     const interval = setInterval(loadWeather, 30 * 60 * 1000);
     const onVisible = () => {
       if (document.visibilityState === 'visible') loadWeather();
@@ -1982,6 +2318,7 @@ function SeensWidget({ size, setSize, dark, setDark, themeMode, setThemeMode, ac
     document.addEventListener('visibilitychange', onVisible);
     return () => {
       clearInterval(interval);
+      window.removeEventListener('seens-location',loadWeather);
       document.removeEventListener('visibilitychange', onVisible);
     };
   }, []);
@@ -2171,6 +2508,17 @@ function SeensWidget({ size, setSize, dark, setDark, themeMode, setThemeMode, ac
   }, [restPiece, resting]);
 
   // ── audio / TTS functions (defined once, use refs)
+  const afterSpeech = useCallback(() => {
+    if (!startedRef.current) return;
+    const resume = resumeAfterIntro.current;
+    const advance = coldStartTrackRef.current || (skipAfterTTSRef.current && autoNext.current);
+    resumeAfterIntro.current = null;
+    coldStartTrackRef.current = null;
+    skipAfterTTSRef.current = false;
+    setNeedsIntro(false);
+    if (resume) resume();
+    else if (advance) skipNextRef.current();
+  }, []);
   const playNextTTS = useCallback(() => {
     if (!ttsQueueRef.current.length) { ttsPlayingRef.current = false; return; }
     ttsPlayingRef.current = true;
@@ -2185,11 +2533,14 @@ function SeensWidget({ size, setSize, dark, setDark, themeMode, setThemeMode, ac
       console.warn('[TTS] play() rejected:', err?.name, err?.message);
       ttsPlayingRef.current = false;
       audioRef.current.volume = volumeRef.current / 100;
-      // TTS play rejected — don't leave cold-start track stuck waiting forever
-      if (coldStartTrackRef.current) { coldStartTrackRef.current = null; skipNextRef.current?.(); }
-      else if (skipAfterTTSRef.current) { skipAfterTTSRef.current = false; skipNextRef.current?.(); }
+      if (err.name === 'NotAllowedError' && coldStartTrackRef.current) {
+        ttsQueueRef.current.unshift(url);
+        setNeedsIntro(true);
+        return;
+      }
+      afterSpeech();
     });
-  }, []);
+  }, [afterSpeech]);
 
   const enqueueTTS = useCallback((url) => {
     ttsQueueRef.current.push(url);
@@ -2305,8 +2656,25 @@ function SeensWidget({ size, setSize, dark, setDark, themeMode, setThemeMode, ac
     }).catch(() => {});
   }, [currentTrack?.videoId, currentTrack?.streamUrl, currentTrack?.previewUrl, raopDevice?.host]);
 
+  const playbackTrack = useRef(null);
+  const retryPlayback = useRef(null);
   const playTrack = useCallback((track) => {
+    if (!isElectronApp && !track.retried) listener.refresh();
+    playbackTrack.current = track;
     setCurrentTrack(track);
+    playingSong.current = {
+      title:track.resolvedTitle ?? track.resolved_title ?? track.title,
+      artist:track.resolvedArtist ?? track.resolved_artist ?? track.artist,
+      videoId:track.videoId ?? track.video_id,
+    };
+    setLyricTrack(track);
+    setNeedsPlay(false);
+    if (homeScreen && launchSession.current) {
+      const song = playingSong.current;
+      if (/^[\w-]{11}$/.test(song.videoId || '') && track.source !== 'plugin') {
+        localStorage.setItem('homeTrack', JSON.stringify({session:launchSession.current, song}));
+      } else localStorage.removeItem('homeTrack');
+    }
     setTimeCur('0:00');
     setTimeTotal('0:00');
     setProgress(0);
@@ -2315,24 +2683,56 @@ function SeensWidget({ size, setSize, dark, setDark, themeMode, setThemeMode, ac
     introFiredRef.current = false;
     transitionReqRef.current = false;
     const src = track.streamUrl ?? track.stream_url ?? track.previewUrl ?? null;
-    if (!src) { setTimeout(() => skipNextRef.current?.(), 1500); return; }
-    audioRef.current.src = src;
+    waitForInteractRef.current = false;
+    if (!src) {
+      const audio = audioRef.current;
+      audio.pause();
+      audio.removeAttribute('src');
+      audio.load();
+      setPlaying(false);
+      // Finish the dequeue before probing the selected track.
+      queueMicrotask(() => {
+        if (playbackTrack.current === track) retryPlayback.current?.();
+      });
+      return;
+    }
+    audioRef.current.src = !isElectronApp && /^\/api\/stream\/[\w-]{11}$/.test(src)
+      ? src + '?proxy=1' : src;
     audioRef.current.volume = volumeRef.current / 100;
     // Skip load() when AirPlay is active — load() hard-resets WebKit's media
     // element state and tears down the AirPlay routing session. Setting src
     // already invokes the resource selection algorithm internally, so load()
     // is redundant and harmful here.
     if (!airplayActiveRef.current) audioRef.current.load();
-    waitForInteractRef.current = false;
     audioRef.current.play().catch(e => {
-      if (e.name === 'NotAllowedError') waitForInteractRef.current = true;
+      if (playbackTrack.current !== track) return;
+      if (e.name === 'NotSupportedError') retryPlayback.current?.();
+      if (e.name === 'NotAllowedError' && startedRef.current && audioRef.current.paused) {
+        waitForInteractRef.current = true;
+        setNeedsPlay(true);
+      }
     });
   }, []);
 
-  const skipNext = useCallback(async (isUserInitiated = false) => {
+  const moving = useRef(false);
+  const skipNext = useCallback(async (isUserInitiated = false, command = null) => {
+    if (moving.current) return;
+    moving.current = true;
+    const wasPlaying = !audioRef.current.paused;
+    if (command || ttsPlayingRef.current) {
+      ttsPlayingRef.current = false;
+      ttsQueueRef.current = [];
+      ttsRef.current.pause();
+      audioRef.current.volume = volumeRef.current / 100;
+    }
+    if (needsIntro) {
+      ttsQueueRef.current = [];
+      setNeedsIntro(false);
+    }
+    resumeAfterIntro.current = null;
     // Record a skip signal when the user manually skips a playing track
-    if (isUserInitiated && currentTrack && playingRef.current) {
-      const t = currentTrack;
+    if (isUserInitiated && playingSong.current && playingRef.current) {
+      const t = playingSong.current;
       fetch('/api/feedback', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -2354,66 +2754,110 @@ function SeensWidget({ size, setSize, dark, setDark, themeMode, setThemeMode, ac
     pendingIntroTrackRef.current = null;
     coldStartTrackRef.current = null;
     skipAfterTTSRef.current = false;
-    // Immediately shift queue display so current track moves to position 1
-    setQueue(prev => prev.slice(1).map((t, i) => ({ ...t, now: i === 0 })));
+    const reply = text => {
+      setDjText(text);
+      setDjMessages(prev => [...prev, {from:'dj',text,time:fmtClock(new Date())}]);
+    };
     try {
-      const res = await fetch('/api/next', { method: 'POST' });
-      const { track, upNext } = await res.json();
+      const res = await fetch('/api/next', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({command}) });
+      if (!res.ok) throw Error('Cannot change track');
+      const { track, upNext, intro, message } = await res.json();
+      if (!startedRef.current) return;
+      if (!track) {
+        if (command) {
+          reply(message);
+          if (wasPlaying) audioRef.current.play().catch(()=>setNeedsPlay(true));
+        } else setPlaying(false);
+        return;
+      }
       updateUpNext(upNext);
-      if (track) playTrack(track);
-      else setPlaying(false);
-      // Refresh queue from server to stay in sync with DB
+      if (intro?.say) reply(intro.say);
+      if (intro?.ttsUrl) {
+        coldStartTrackRef.current = track;
+        resumeAfterIntro.current = () => playTrack(track);
+        enqueueTTS(intro.ttsUrl);
+      } else playTrack(track);
       fetch('/api/now?full=1').then(r => r.json()).then(({ queue: q }) => {
-        if (q?.length) setQueue(q.map((t, i) => ({ ...t, now: i === 0 })));
+        if (q) setQueue(q.map((t, i) => ({ ...t, now: i === 0 })));
       }).catch(() => {});
-    } catch (e) { console.error(e); }
-  }, [playTrack, updateUpNext]);
+    } catch (e) {
+      if (command) reply('Couldn’t change tracks. Try again.');
+      if (wasPlaying && startedRef.current) audioRef.current.play().catch(()=>setNeedsPlay(true));
+    } finally { moving.current = false; }
+  }, [playTrack, updateUpNext, needsIntro, enqueueTTS]);
 
-  // store skipNext in a ref so playTrack can call it without deps
+  const resumeSelection = useCallback(() => {
+    if (moving.current || coldStartTrackRef.current) return;
+    const track = playbackTrack.current;
+    waitForInteractRef.current = false;
+    return window.resumeSelection(audioRef.current,track,() => {
+      if (track === playbackTrack.current) return retryPlayback.current?.(true);
+    },() => setNeedsPlay(true));
+  }, []);
   const skipNextRef = useRef(skipNext);
+  useEffect(() => {
+    if (!isElectron && started && lyricTrack) {
+      return window.bindNowPlaying?.(audioRef.current,lyricTrack,()=>skipNextRef.current(true),resumeSelection);
+    }
+  },[isElectron,started,lyricTrack]);
   useEffect(() => { skipNextRef.current = skipNext; }, [skipNext]);
 
   // ── TTS ended handler
   useEffect(() => {
     const tts = ttsRef.current;
-    const onEnded = () => {
+    const finish = () => {
+      if (!ttsPlayingRef.current) return;
       audioRef.current.volume = volumeRef.current / 100;
       ttsPlayingRef.current = false;
       playNextTTS();
-      if (coldStartTrackRef.current) {
-        // Clear flag first so skipNext doesn't find it and loop
-        coldStartTrackRef.current = null;
-        // Let skipNext dequeue & play track[0] from the server queue — same track
-        // the DJ introduced, but fetched fresh (with correct streamUrl from DB)
-        skipNextRef.current();
-      } else if (skipAfterTTSRef.current) {
-        skipAfterTTSRef.current = false;
-        skipNextRef.current();
-      }
+      if (!ttsPlayingRef.current) afterSpeech();
     };
-    const onError = () => {
-      ttsPlayingRef.current = false;
-      audioRef.current.volume = volumeRef.current / 100;
-      // TTS resource error — same recovery as play rejection
-      if (coldStartTrackRef.current) { coldStartTrackRef.current = null; skipNextRef.current?.(); }
-      else if (skipAfterTTSRef.current) { skipAfterTTSRef.current = false; skipNextRef.current?.(); }
-    };
-    tts.addEventListener('ended', onEnded);
-    tts.addEventListener('error', onError);
-    return () => { tts.removeEventListener('ended', onEnded); tts.removeEventListener('error', onError); };
-  }, [playNextTTS]);
+    tts.addEventListener('ended', finish);
+    tts.addEventListener('error', finish);
+    return () => { tts.removeEventListener('ended', finish); tts.removeEventListener('error', finish); };
+  }, [playNextTTS,afterSpeech]);
 
   // ── main audio event handlers
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio) return;
-    const onPlay    = () => setPlaying(true);
-    const onPause   = () => setPlaying(false);
-    const onEnded   = () => { setPlaying(false); skipNextRef.current(); };
-    const onError   = () => {
-      if (waitForInteractRef.current) return;
-      setTimeout(() => skipNextRef.current(), 1500);
+    const onPlay = () => {
+      waitForInteractRef.current = false;
+      setNeedsPlay(false);
+      setPlaying(true);
     };
+    const onPause   = () => setPlaying(false);
+    const onEnded   = () => {
+      setPlaying(false);
+      if (!autoNext.current && !coldStartTrackRef.current) return;
+      if (ttsPlayingRef.current) skipAfterTTSRef.current = true;
+      else skipNextRef.current();
+    };
+    let retrying = null;
+    const recover = async (manual = false) => {
+      const failed = playbackTrack.current;
+      if (!startedRef.current || waitForInteractRef.current || moving.current || !failed || retrying === failed) return;
+      retrying = failed;
+      setPlaying(false);
+      setNeedsPlay(false);
+      const retry = await window.alternateRecording(manual ? {...failed,retried:false} : failed);
+      if (retrying === failed) retrying = null;
+      if (!startedRef.current || moving.current || playbackTrack.current !== failed) return;
+      if (retry) {
+        playTrack(retry);
+        return;
+      }
+      if (manual && (failed.streamUrl || failed.stream_url || failed.previewUrl)) {
+        playTrack({...failed,retried:true});
+        return;
+      }
+      setNeedsPlay(true);
+      const text = 'Couldn’t load ' + (failed.resolvedTitle || failed.title) + '. Tap Play to retry or Next to skip.';
+      setDjText(text);
+      setDjMessages(prev=>[...prev,{from:'dj',text,time:fmtClock(new Date())}]);
+    };
+    const onError = () => recover();
+    retryPlayback.current = recover;
     const onTimeUpdate = () => {
       const cur = audio.currentTime, dur = audio.duration;
       // Hold the display at 0:00 / --:-- until the new track's currentTime
@@ -2442,15 +2886,16 @@ function SeensWidget({ size, setSize, dark, setDark, themeMode, setThemeMode, ac
       setProgress(cur / dur);
       setTimeCur(fmtTime(cur));
       setTimeTotal(fmtTime(dur));
+      if (!autoNext.current) return;
       const remaining = dur - cur;
-      // Trigger transition generation at ~30s remaining
-      if (!transitionReqRef.current && !pendingIntroTTSRef.current && remaining <= 30 && dur > 40) {
+      // Leave time for both the DJ and speech synthesis
+      if (!transitionReqRef.current && !pendingIntroTTSRef.current && remaining <= Math.min(55,dur * 0.6) && dur > 40) {
         transitionReqRef.current = true;
         console.log(`[Transition] requesting intro; remaining=${remaining.toFixed(1)}s clientId=${clientIdRef.current}`);
         fetch('/api/transition', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ clientId: clientIdRef.current }),
+          body: JSON.stringify({ clientId: clientIdRef.current, previous: playingSong.current }),
         }).catch(() => {});
       }
       // Fire pending DJ intro at 8s remaining
@@ -2461,7 +2906,9 @@ function SeensWidget({ size, setSize, dark, setDark, themeMode, setThemeMode, ac
         pendingIntroTTSRef.current = null;
         pendingIntroTrackRef.current = null;
         console.log(`[Transition] verifying intro target at remaining=${remaining.toFixed(1)}s`);
+        const from = playingSong.current;
         transitionStillTargetsNext(target).then(matches => {
+          if (!autoNext.current || from !== playingSong.current) return;
           if (matches) enqueueTTS(url);
           else {
             transitionReqRef.current = false;
@@ -2482,7 +2929,7 @@ function SeensWidget({ size, setSize, dark, setDark, themeMode, setThemeMode, ac
       audio.removeEventListener('error',      onError);
       audio.removeEventListener('timeupdate', onTimeUpdate);
     };
-  }, [enqueueTTS]);
+  }, [enqueueTTS,playTrack]);
 
   // ── WS connection
   useEffect(() => {
@@ -2491,6 +2938,9 @@ function SeensWidget({ size, setSize, dark, setDark, themeMode, setThemeMode, ac
       // startedRef is set to false synchronously inside exitSession, so this guard
       // correctly discards delayed replies from the server.
       if (!startedRef.current) return;
+      if (msg.trigger === 'transition' && !autoNext.current) return;
+      if (msg.trigger === 'transition' && msg.transitionFrom &&
+          trackKey(msg.transitionFrom) !== trackKey(playingSong.current)) return;
 
       if (msg.say) {
         setDjText(msg.say);
@@ -2589,6 +3039,7 @@ function SeensWidget({ size, setSize, dark, setDark, themeMode, setThemeMode, ac
       } else {
         // cold start
         console.log('[handleDJResponse] cold-start path — ttsUrl:', msg.ttsUrl, 'firstTrack:', msg.firstTrack?.title ?? null);
+        if (msg.firstTrack && homeScreen) setCurrentTrack(msg.firstTrack);
         if (msg.ttsPending && msg.firstTrack) {
           coldStartTrackRef.current = msg.firstTrack;
         } else if (msg.ttsUrl && msg.firstTrack) {
@@ -2596,8 +3047,8 @@ function SeensWidget({ size, setSize, dark, setDark, themeMode, setThemeMode, ac
           enqueueTTS(msg.ttsUrl);
         } else if (msg.ttsUrl) {
           enqueueTTS(msg.ttsUrl);
-        } else if (msg.firstTrack) {
-          playTrack(msg.firstTrack);
+        } else if (msg.firstTrack && intent === 'now') {
+          skipNextRef.current();
         }
       }
 
@@ -2635,11 +3086,14 @@ function SeensWidget({ size, setSize, dark, setDark, themeMode, setThemeMode, ac
             });
           }
         }
-        else if (msg.type === 'now-playing' && msg.track) setCurrentTrack(msg.track);
+        else if (msg.type === 'now-playing' && msg.track && !audioRef.current?.src) setCurrentTrack(msg.track);
         else if (msg.type === 'command') {
           if (msg.action === 'pause') audioRef.current.pause();
-          else if (msg.action === 'resume') audioRef.current.play().catch(()=>{});
-          else if (msg.action === 'next') skipNextRef.current(true);
+          else if (msg.action === 'resume') resumeSelection();
+          else if (startedRef.current && (msg.action === 'next' || msg.action === 'previous')) {
+            skipNextRef.current(msg.action === 'next',msg.action);
+          }
+          if (msg.action === 'pause' || msg.action === 'resume') setDjText(msg.action === 'pause' ? 'Paused' : 'Resumed');
         }
         else if (msg.type === 'notification') {
           setNotifications(prev => [msg, ...prev].slice(0, 50));
@@ -2658,7 +3112,7 @@ function SeensWidget({ size, setSize, dark, setDark, themeMode, setThemeMode, ac
         else if (msg.type === 'session-context') {
           setSessionCtx(msg.context ?? '');
         }
-        else if (msg.type === 'session-started') {
+        else if (msg.type === 'session-started' && !homeScreen) {
           // Mirrors what the local startRadio() sets before its own fetch
           // calls, for a session started remotely (StopWatch/bridge) instead
           // of by clicking Tune In in this window. The remote caller already
@@ -2672,8 +3126,8 @@ function SeensWidget({ size, setSize, dark, setDark, themeMode, setThemeMode, ac
           userChatPendingRef.current = true;
           waitForInteractRef.current = false;
         }
-        else if (msg.type === 'session-ended') {
-          exitSession();
+        else if (msg.type === 'session-ended' && startedRef.current) {
+          exitSession(false);
         }
         else if (msg.type === 'user-message') {
           // Broadcast by the server for chat messages that did not originate
@@ -2692,12 +3146,21 @@ function SeensWidget({ size, setSize, dark, setDark, themeMode, setThemeMode, ac
   }, [enqueueTTS, playTrack]);
 
   // ── start radio
+  const returnToTuneIn = () => {
+    startedRef.current = false;
+    userChatPendingRef.current = false;
+    setStarted(false);
+    setSessionStart(null);
+    setOverlayLabel('Tune in');
+  };
+
   const startRadio = async () => {
     if (startInFlightRef.current || startedRef.current || playingRef.current) {
       console.warn(`[startRadio] duplicate Tune In ignored; inFlight=${startInFlightRef.current} started=${startedRef.current} playing=${playingRef.current}`);
       return;
     }
     startInFlightRef.current = true;
+    const environmentReady = !isElectronApp && listener.refresh();
     console.log(`[startRadio] Tune In accepted; clientId=${clientIdRef.current}`);
     setOverlayLabel('Tuning in…');
     startedRef.current = true;
@@ -2709,18 +3172,44 @@ function SeensWidget({ size, setSize, dark, setDark, themeMode, setThemeMode, ac
     activeRequestIdRef.current = requestId;
 
     try {
+      let resume;
+      if (homeScreen) {
+        try { resume = JSON.parse(localStorage.getItem('homeTrack')); } catch {}
+      }
+      if (environmentReady) await Promise.race([environmentReady,new Promise(r=>setTimeout(r,650))]);
       const sessionStartRes = await fetch('/api/settings/session/start', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ clientId: clientIdRef.current, requestId }),
+        body: JSON.stringify({ clientId: clientIdRef.current, requestId, introduce:homeScreen, resume }),
       });
-      if (sessionStartRes.ok) {
-        const sessionStartData = await sessionStartRes.json().catch(() => null);
-        console.log(`[startRadio] session/start response alreadyActive=${!!sessionStartData?.alreadyActive}`);
-        if (sessionStartData?.mood) setSessionMood(sessionStartData.mood);
+      if (!startedRef.current || requestId !== activeRequestIdRef.current) return;
+      if (!sessionStartRes.ok) throw Error('Session unavailable');
+      const sessionStartData = await sessionStartRes.json().catch(() => null);
+      console.log(`[startRadio] session/start response alreadyActive=${!!sessionStartData?.alreadyActive}`);
+      if (sessionStartData?.mood) setSessionMood(sessionStartData.mood);
+      if (homeScreen) {
+        launchSession.current = sessionStartData?.startedAt;
+        if (sessionStartData?.alreadyActive) {
+          userChatPendingRef.current = false;
+          const intro = sessionStartData.intro;
+          if (intro?.track) setCurrentTrack(intro.track);
+          if (intro?.say) {
+            setDjText(intro.say);
+            setDjMessages(prev=>[...prev,{from:'dj',text:intro.say,time:fmtClock(new Date())}]);
+          }
+          if (intro?.ttsUrl) {
+            coldStartTrackRef.current = intro.track;
+            resumeAfterIntro.current = intro.resume ? () => playTrack(intro.track) : null;
+            enqueueTTS(intro.ttsUrl);
+          } else if (intro?.resume) playTrack(intro.track);
+          else await skipNextRef.current();
+          return;
+        }
+        localStorage.removeItem('homeTrack');
       }
       // Retry up to 3 times if the server is busy with another AI call
       for (let attempt = 0; attempt < 3; attempt++) {
+        if (!startedRef.current || activeRequestIdRef.current !== requestId) return;
         const chatRes = await fetch('/api/chat', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -2743,13 +3232,18 @@ function SeensWidget({ size, setSize, dark, setDark, themeMode, setThemeMode, ac
         if (!chatRes.ok) {
           const errJson = await chatRes.json().catch(() => ({ error: `HTTP ${chatRes.status}` }));
           console.error('[startRadio] /api/chat error:', errJson.error);
-          setOverlayLabel(`DJ error: ${errJson.error}`);
+          if (!playingSong.current) returnToTuneIn();
+          else setOverlayLabel(`DJ error: ${errJson.error}`);
           userChatPendingRef.current = false;
         }
         break; // success or non-retryable error
       }
       // On success, WS dj-response will dismiss overlay and start playback
-    } catch (err) { console.error('[startRadio] fetch failed:', err); userChatPendingRef.current = false; skipNextRef.current(); }
+    } catch (err) {
+      console.error('[startRadio] fetch failed:', err);
+      userChatPendingRef.current = false;
+      if (!playingSong.current) returnToTuneIn();
+    }
     finally { startInFlightRef.current = false; }
   };
 
@@ -2764,7 +3258,7 @@ function SeensWidget({ size, setSize, dark, setDark, themeMode, setThemeMode, ac
       await fetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message: text, clientId: clientIdRef.current, requestId }),
+        body: JSON.stringify({ message: text, playingVideoId: lyricTrack?.videoId ?? lyricTrack?.video_id, clientId: clientIdRef.current, requestId }),
       });
       // response arrives via WS dj-response
     } catch {
@@ -2874,7 +3368,7 @@ function SeensWidget({ size, setSize, dark, setDark, themeMode, setThemeMode, ac
   useEffect(() => { returnRestRef.current   = returnRest;  },  [returnRest]);
 
   // ── exit session — stop everything and return to initial landing state
-  const exitSession = useCallback(() => {
+  const exitSession = useCallback((notifyServer = true) => {
     const audio = audioRef.current;
     const tts   = ttsRef.current;
     audio.pause();
@@ -2903,6 +3397,17 @@ function SeensWidget({ size, setSize, dark, setDark, themeMode, setThemeMode, ac
     startedRef.current = false;
     setPlaying(false);
     setCurrentTrack(null);
+    if (!isElectronApp) listener.refresh('stop');
+    playbackTrack.current = null;
+    playingSong.current = null;
+    setLyricTrack(null);
+    setNeedsIntro(false);
+    resumeAfterIntro.current = null;
+    launchSession.current = null;
+    if (homeScreen) localStorage.removeItem('homeTrack');
+    setNeedsPlay(false);
+    setBigClock(false);
+    setTimerFace(false);
     setUpNextTrack(null);
     setQueue([]);
     setDjMessages([]);
@@ -2915,9 +3420,10 @@ function SeensWidget({ size, setSize, dark, setDark, themeMode, setThemeMode, ac
     setTimeTotal('0:00');
     setProgress(0);
     setOverlayLabel('Tune in');
-    fetch('/api/end-session', { method: 'POST' }).catch(() => {});
+    if (notifyServer) fetch('/api/end-session', { method: 'POST' }).catch(() => {});
   }, []);
-  const nextPiece = () => {
+  const nextPiece = (choice) => {
+    const sessionId = ++restSessionRef.current;
     // Cancel any in-flight narration for the current piece before replacing it
     clearInterval(narratePollRef.current);
     narratePollRef.current = null;
@@ -2928,11 +3434,20 @@ function SeensWidget({ size, setSize, dark, setDark, themeMode, setThemeMode, ac
     ttsPlayingRef.current = false;
     setRestPieceLoading(true);
     setRestPiece(null);
-    const cat = categoryFilter !== 'All' ? `?cat=${encodeURIComponent(categoryFilter)}` : '';
+    const filter = choice === 'Story' ? choice : categoryFilter;
+    const cat = filter !== 'All' ? `?cat=${encodeURIComponent(filter)}` : '';
     fetch(`/api/rest-piece${cat}`)
       .then(r => r.json())
-      .then(p => { setRestPiece(p.error ? { _error: p.error } : p); setRestPieceLoading(false); })
-      .catch(e => { setRestPiece({ _error: e.message ?? 'Failed to load' }); setRestPieceLoading(false); });
+      .then(p => {
+        if (restSessionRef.current !== sessionId) return;
+        setRestPiece(p.error ? { _error:p.error } : p);
+        setRestPieceLoading(false);
+      })
+      .catch(() => {
+        if (restSessionRef.current !== sessionId) return;
+        setRestPiece({ _error:'Failed to load' });
+        setRestPieceLoading(false);
+      });
   };
 
   // ── derived
@@ -2941,8 +3456,8 @@ function SeensWidget({ size, setSize, dark, setDark, themeMode, setThemeMode, ac
   const sessionRemaining = Math.max(0, target - sessionSecs);
   const hh = pad2(now.getHours()), mm = pad2(now.getMinutes()), ss = pad2(now.getSeconds());
   const startHHMM = sessionStart ? fmtClock(new Date(sessionStart)) : null;
-  const trackTitle  = currentTrack?.resolvedTitle  ?? currentTrack?.title  ?? 'Seens Radio';
-  const trackArtist = currentTrack?.resolvedArtist ?? currentTrack?.artist ?? 'Your AI DJ';
+  const trackTitle  = currentTrack?.resolvedTitle  ?? currentTrack?.title  ?? (isElectronApp?'Seens Radio':'Nothing playing');
+  const trackArtist = currentTrack?.resolvedArtist ?? currentTrack?.artist ?? (isElectronApp?'Your AI DJ':'—');
 
   // ── chat component
   const [chatText, setChatText] = useState('');
@@ -2952,10 +3467,39 @@ function SeensWidget({ size, setSize, dark, setDark, themeMode, setThemeMode, ac
   const voiceFinalRef = useRef(false);
   const voiceRecorderRef = useRef(null);
   const voiceResumePlaybackRef = useRef(false);
+  // A background story belongs to the audio playing here, never another device's broadcast.
+  const playingId = lyricTrack?.videoId ?? lyricTrack?.video_id;
+  useEffect(() => {
+    if (!started || !playingId) return;
+    const abort = new AbortController();
+    let timer, attempts = 0;
+    async function checkStory() {
+      try {
+        const response = await fetch('/api/now/story/'+encodeURIComponent(playingId),{signal:abort.signal});
+        const {story,status} = await response.json();
+        if (abort.signal.aborted) return;
+        if (story && story.id === playingId) {
+          setDjMessages(prev => prev.some(m=>m.story?.id===playingId) ? prev : [...prev,
+            {from:'dj',text:story.song || story.video,story}]);
+          return;
+        }
+        if (status !== 'searching') return;
+      } catch { if (abort.signal.aborted) return; }
+      if (++attempts < 54) timer = setTimeout(checkStory,4000);
+    }
+    timer = setTimeout(checkStory,3000);
+    return () => { abort.abort(); clearTimeout(timer); };
+  },[started,playingId]);
+
   const chatScrollRef = useRef(null);
   useEffect(() => {
-    if (chatScrollRef.current) chatScrollRef.current.scrollTop = chatScrollRef.current.scrollHeight;
-  }, [djMessages, djBusy]);
+    const box = chatScrollRef.current;
+    if (!box) return;
+    const story = !djBusy && djMessages.at(-1)?.story && box.lastElementChild;
+    if (story) {
+      box.scrollTop += story.getBoundingClientRect().top - box.getBoundingClientRect().top - 8;
+    } else box.scrollTop = box.scrollHeight;
+  }, [djMessages, djBusy, activeTab]);
 
   const submitChat = (e) => {
     e?.preventDefault();
@@ -3106,7 +3650,7 @@ function SeensWidget({ size, setSize, dark, setDark, themeMode, setThemeMode, ac
 
   return (
     <div
-      className={`widget ${size} ${resting ? 'resting' : ''} ${restPhase === 'reveal' ? 'rest-reveal' : ''} ${restPhase === 'return' ? 'rest-return' : ''}`}
+      className={`widget ${!isElectronApp ? 'mobile-radio' : ''} ${!started?'waiting':''} ${timerFace?'timer-face':''} ${bigClock?'big-clock':''} ${showSettings?'in-settings':''} ${size} ${resting ? 'resting' : ''} ${restPhase === 'reveal' ? 'rest-reveal' : ''} ${restPhase === 'return' ? 'rest-return' : ''}`}
       data-theme={dark ? 'dark' : 'light'}
       style={{ '--accent': accent, ...(isElectronApp ? { width:'100%', height:'100vh', borderRadius:0, boxShadow:'none', overflow:'hidden', transition:'none' } : {}) }}
     >
@@ -3166,11 +3710,12 @@ function SeensWidget({ size, setSize, dark, setDark, themeMode, setThemeMode, ac
      
 
       {/* Hero — clock / session timer */}
-      <div className="hero">
+      <div className="hero" onClick={tapClock} role={isElectronApp?undefined:'button'} tabIndex={isElectronApp?-1:0}
+        aria-label="Toggle session timer" onKeyDown={e=>{if (e.key==='Enter') tapClock()}}>
         <div className="hero-status">
           <span style={{ display:'flex', alignItems:'center', gap:8 }}>
             {fmtDate(now)}
-            {weather && <span style={{ display:'inline-flex', alignItems:'center', gap:3, opacity:.80 }}>
+            {weather && <span className="clock-weather" style={{ display:'inline-flex', alignItems:'center', gap:3, opacity:.80 }}>
               {wmoIcon(weather.code)}
               <span>{Math.round(weather.tempC)}°C</span>
             </span>}
@@ -3183,7 +3728,7 @@ function SeensWidget({ size, setSize, dark, setDark, themeMode, setThemeMode, ac
             <span className="sec">{ss}</span>
           </div>
           <div className="clock-sub">
-            <span>Good {now.getHours()<12?'morning':now.getHours()<18?'afternoon':'evening'}.</span>
+            <span>Good {now.getHours()<12?'morning':now.getHours()<18?'afternoon':'evening'}{isElectronApp ? '.' : sessionMood?.label ? ' · '+sessionMood.label : ''}</span>
             <span className="date">{restIntervalMin}m focus</span>
           </div>
           {sessionMood?.label && <div className="clock-mood">{sessionMood.label}</div>}
@@ -3201,6 +3746,10 @@ function SeensWidget({ size, setSize, dark, setDark, themeMode, setThemeMode, ac
         </div>
       </div>
 
+      {!isElectronApp && bigClock && lyricTrack && <button className="clock-playing" onClick={()=>audioRef.current.paused ? resumeSelection() : audioRef.current.pause()}>
+        <span>{playing?<Icon.Pause/>:<Icon.Play/>} {playingSong.current?.title} · {playingSong.current?.artist}</span>
+        {clockLyrics && <span className="clock-line" ref={setClockTarget}/>}
+      </button>}
       {/* Player + Playlist — single tune-in gate covers both */}
       <div className="content-wrap" style={{ position:'relative', flex: size==='mini' ? '0 0 auto' : '1 1 auto', display:'flex', flexDirection:'column', minHeight:0 }}>
 
@@ -3211,7 +3760,8 @@ function SeensWidget({ size, setSize, dark, setDark, themeMode, setThemeMode, ac
           <div className="track-info">
             <div className="track-title">{trackTitle}</div>
             <div className="track-artist">{trackArtist}</div>
-            {upNextTrack && <div className="track-state">Up next: {upNextTrack.title}</div>}
+            {!isElectronApp && <div className="track-state">{playing?'Now playing':needsIntro || (!lyricTrack && currentTrack)?'DJ intro':'Paused'}{currentTrack?.source && ' · '+currentTrack.source}</div>}
+            {isElectronApp && upNextTrack && <div className="track-state">Up next: {upNextTrack.title}</div>}
           </div>
           {currentTrack && size !== 'mini' && (
             <div className="track-feedback">
@@ -3230,19 +3780,20 @@ function SeensWidget({ size, setSize, dark, setDark, themeMode, setThemeMode, ac
             </div>
           )}
           <div className="transport">
-            <button className="tr-btn" onClick={() => skipNextRef.current(true)} aria-label="Previous"><Icon.Prev/></button>
+            <button className="tr-btn" onClick={() => { audioRef.current.currentTime = 0; }} aria-label="Restart track"><Icon.Prev/></button>
             <button className="tr-btn play" onClick={() => {
-              if (playing) audioRef.current.pause();
-              else if (audioRef.current.src) audioRef.current.play().catch(()=>{});
-              else skipNextRef.current();
-            }} aria-label="Play/Pause">
+              if (needsIntro) { setNeedsIntro(false); playNextTTS(); }
+              else if (playing) audioRef.current.pause();
+              else resumeSelection();
+            }} aria-label="Play/Pause" data-blocked={(needsIntro || needsPlay) && !isElectronApp}>
               {playing ? <Icon.Pause/> : <Icon.Play/>}
+              {!isElectronApp && (needsIntro ? 'Play intro' : needsPlay ? 'Tap to play' : null)}
             </button>
             <button className="tr-btn" onClick={() => skipNextRef.current(true)} aria-label="Next"><Icon.Next/></button>
           </div>
         </div>
         <div className="progress" onClick={e => {
-          const pct = e.offsetX / e.currentTarget.offsetWidth;
+          const pct = (e.clientX - e.currentTarget.getBoundingClientRect().left) / e.currentTarget.offsetWidth;
           if (audioRef.current.duration) audioRef.current.currentTime = pct * audioRef.current.duration;
         }}>
           <i style={{ width:`${progress*100}%` }}/>
@@ -3357,14 +3908,16 @@ function SeensWidget({ size, setSize, dark, setDark, themeMode, setThemeMode, ac
       <div className="tab-panel" style={{ position:'relative' }}>
         <div className="tab-bar">
           <button className={`tab-btn ${activeTab==='queue'?'active':''}`} onClick={() => setActiveTab('queue')}>
-            Playlist {queue.length > 0 && <span className="count">{queue.length}</span>}
+            {isElectronApp?'Playlist':'Queue'} {queue.length > 0 && <span className="count">{queue.length}</span>}
           </button>
           <button className={`tab-btn ${activeTab==='chat'?'active':''}`} onClick={() => setActiveTab('chat')}>
-            DJ
+            {isElectronApp?'DJ':'Chat'}
           </button>
+          <button className={`tab-btn ${activeTab==='lyrics'?'active':''}`} onClick={()=>setActiveTab('lyrics')}>Lyrics</button>
         </div>
         <div className="tab-body">
-          {activeTab === 'queue' ? (
+          {lyricTrack && started && <LiveLyrics key={lyricTrack.streamUrl || lyricTrack.stream_url || lyricTrack.previewUrl || lyricTrack.title} audioRef={audioRef} track={lyricTrack} visible={!bigClock && activeTab==='lyrics'} clockTarget={clockTarget}/>}
+          {activeTab === 'lyrics' ? (!lyricTrack && <div className="lyric-tools">Waiting for music…</div>) : activeTab === 'queue' ? (
             <div className="queue">
               <div className="queue-list">
                 {queue.length === 0 ? (
@@ -3394,7 +3947,18 @@ function SeensWidget({ size, setSize, dark, setDark, themeMode, setThemeMode, ac
                 {djMessages.map((m, i) => (
                   <div key={i} className={`msg ${m.from==='user'?'user':'dj'}`}>
                     {m.from !== 'user' && <div className="avatar">A</div>}
-                    <div className="bubble">{m.text}</div>
+                    <div className="bubble">
+                      {m.story && <strong style={{display:'block',color:'var(--accent)',marginBottom:4}}>Behind the song · {m.story.title}</strong>}
+                      {m.text}
+                      {m.story && <>
+                        {m.story.reading && <div style={{marginTop:6}}>My take · {m.story.reading}</div>}
+                        {m.story.video && m.story.song && <div style={{marginTop:6}}>{m.story.video}</div>}
+                        <div style={{display:'flex',gap:12,marginTop:6}}>
+                          {m.story.songUrl && <a style={{color:'inherit'}} href={m.story.songUrl} target="_blank" rel="noopener noreferrer">Song source</a>}
+                          {m.story.videoUrl && <a style={{color:'inherit'}} href={m.story.videoUrl} target="_blank" rel="noopener noreferrer">Video source</a>}
+                        </div>
+                      </>}
+                    </div>
                     {m.time && <span className="time">{m.time}</span>}
                   </div>
                 ))}
@@ -3424,11 +3988,14 @@ function SeensWidget({ size, setSize, dark, setDark, themeMode, setThemeMode, ac
 
       {!started && (
         <div className="tune-in-gate" style={{ borderRadius:0 }}>
-          <div className="ti-label">SEENS · FM</div>
+          {isElectronApp ? <div className="ti-label">SEENS · FM</div> : <>
+            <div className="radio-mark"><RadioGlyph size={34}/></div>
+            <div className="station-name">SEENS<div>YOUR AI RADIO STATION</div></div>
+          </>}
           <button className="ti-btn" onClick={() => {
-            // Unlock TTS audio element and AudioContext during user gesture.
+            // Prepare the DJ element directly from the Tune In gesture.
             // Only unlock ttsRef (not audioRef) — playing on audioRef triggers onEnded→skipNext
-            // as an unwanted side effect. audioRef is unlocked by --autoplay-policy switch.
+            // as an unwanted side effect. Blocked music gets its own play button.
             const silentSrc = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQAAAAA=';
             try {
               const t = ttsRef.current; t.src = silentSrc; t.volume = 0; t.play().catch(() => {});
@@ -3439,19 +4006,26 @@ function SeensWidget({ size, setSize, dark, setDark, themeMode, setThemeMode, ac
               ac.resume();
             } catch {}
             startRadio();
-          }} disabled={overlayLabel !== 'Tune in'}>{overlayLabel}</button>
+          }} disabled={overlayLabel !== 'Tune in'}>{!isElectronApp && overlayLabel==='Tune in'?'Tune In':overlayLabel}</button>
         </div>
       )}
       </div>
 
+      {!isElectronApp && <nav className="radio-nav" aria-label="Main">
+        <button aria-pressed={!showSettings} onClick={()=>setShowSettings(false)}><RadioGlyph size={26}/>Radio</button>
+        <button aria-pressed={showSettings} onClick={()=>setShowSettings(true)}>
+          <svg width="25" height="25" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path fillRule="evenodd" d="M9 2h6l.6 2.4 1.8.8 2.2-1.1 3 5.1-2 1.6v2.4l2 1.6-3 5.1-2.2-1.1-1.8.8L15 22H9l-.6-2.4-1.8-.8-2.2 1.1-3-5.1 2-1.6v-2.4l-2-1.6 3-5.1 2.2 1.1 1.8-.8L9 2ZM12 8a4 4 0 1 0 0 8 4 4 0 1 0 0-8Z"/>
+          </svg>Settings</button>
+      </nav>}
       {/* Footer */}
-      <div className="footer">
+      {isElectronApp && <div className="footer">
         <span>SEENS · FM</span>
         <div style={{ display:'flex', gap:12 }}>
           {started && <button className="rest-trigger" onClick={exitSession} style={{ transition:'color .15s' }} onMouseEnter={e => e.currentTarget.style.color='oklch(0.65 0.18 25)'} onMouseLeave={e => e.currentTarget.style.color=''}>End session</button>}
           <button className="rest-trigger" onClick={() => triggerRest(true)}>Take a break →</button>
         </div>
-      </div>
+      </div>}
 
       {/* Break transition screen */}
       <BreakTransition restDurationMin={restDurationMin}/>
@@ -3468,8 +4042,12 @@ function SeensWidget({ size, setSize, dark, setDark, themeMode, setThemeMode, ac
         style={{ position:'fixed', left:'-9999px', top:0, width:1, height:1, opacity:0 }} />
 
       {/* Settings panel */}
-      <SettingsPanel
+      <SettingsPanel listener={listener} listening={listening} autoplay={autoplay} setAutoplay={setAutoplay} clockLyrics={clockLyrics} setClockLyrics={setClockLyrics}
         open={showSettings}
+        sessionActions={!isElectronApp && started && <div className="session-actions">
+          <button className="settings-btn" onClick={()=>{setShowSettings(false); exitSession()}}>End session</button>
+          <button className="settings-btn" onClick={()=>{setShowSettings(false); triggerRest(true)}}>Take a break</button>
+        </div>}
         onClose={() => setShowSettings(false)}
         restIntervalMin={restIntervalMin}
         setRestIntervalMin={setRestIntervalMin}
@@ -3499,6 +4077,8 @@ function SeensWidget({ size, setSize, dark, setDark, themeMode, setThemeMode, ac
 
 // ── App ──────────────────────────────────────────────────────────────────────
 const isElectronApp = !!window.__electron__?.isElectron;
+const homeScreen = !isElectronApp && (navigator.standalone === true ||
+  matchMedia('(display-mode: standalone), (display-mode: fullscreen)').matches);
 function getElectronSize() { return window.innerHeight < 420 ? 'mini' : 'expanded'; }
 
 function App() {

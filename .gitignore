@@ -10,3 +10,6 @@ dist/
 USER/
 AGENTS.md
 CLAUDE.md
+.claude/settings.local.json
+.codex/hooks.json
+.engram/
