@@ -25,7 +25,7 @@ export async function askCodex(prompt, { bin = process.env.CODEX_BIN ?? 'codex',
   const dir = await mkdtemp(join(tmpdir(), 'seens-judge-'));
   const out = join(dir, 'answer.txt');
   try {
-    const model = process.env.SEENS_JUDGE_MODEL;
+    const model = process.env.SEENS_JUDGE_MODEL ?? 'gpt-6-luna';
     const args = ['exec', prompt, '--skip-git-repo-check', '--ephemeral', '--output-last-message', out,
       ...(model ? ['-m', model] : []), ...codexReasoningArgs({ ...process.env, CODEX_REASONING_EFFORT: 'low' })];
     await new Promise((resolve, reject) => {

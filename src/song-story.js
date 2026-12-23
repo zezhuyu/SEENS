@@ -35,7 +35,8 @@ function researchPrompt(track, upload) {
     JSON.stringify({song:track, url:watch(track.id), upload}),
     'Look for the songwriter explaining the inspiration, a making-of interview or director credits, and the meaning of a concrete image or musical choice. Prefer artist, director, label or reputable interviews. Verify artist, version and title. If the upload is a different song or performer return {}. Include both supplied names verbatim in intro. Use the upload description only for this exact upload.',
     'Distinguish a lyric video, visualizer, live performance or cover from an official narrative video. Never describe unseen scenes, confuse versions, or invent intent. No lyrics, quotations, marketing, general biography or URLs in prose.',
-    'Return only JSON {"intro":"a complete warm radio introduction naming the exact title and artist and weaving one sourced detail into what to listen for, without generic preamble or source labels","song":"one specific sourced sentence on writing or recording","songUrl":"https source opened","video":"one sourced sentence on this upload or its production","videoUrl":"https source opened or exact upload URL","reading":"one thoughtful interpretation grounded in evidence, without attributing intent"}. Write conversational English, maximum 30 words per field. Use empty strings for unsupported fields. If no reliable match return {}.',
+    'Prioritise the human story: why the song was written, what was happening in the writers\' lives or the world, what it is about, and how it was recorded or received. Credits alone are not a story; use them only as a last resort.',
+    'Return only JSON {"intro":"a complete warm radio introduction naming the exact title and artist and weaving one sourced detail into what to listen for, without generic preamble or source labels","song":"one specific sourced sentence on writing or recording","songUrl":"https source opened","video":"one sourced sentence on this upload or its production","videoUrl":"https source opened or exact upload URL","why":"why and how the song came to be written, with the context or inspiration the writers or artist gave, sourced from songUrl or videoUrl, maximum 60 words","meaning":"what the song is about, its central image or feeling, grounded in the writers\' own words or reputable commentary, no lyric quotes, maximum 60 words","reading":"one thoughtful interpretation grounded in evidence, without attributing intent"}. Write conversational English, maximum 30 words per field except why and meaning. Leave why or meaning empty rather than guess. Use empty strings for unsupported fields. If no reliable match return {}.',
   ].join('\n');
 }
 
@@ -60,7 +61,7 @@ export function parseStory(output, track) {
   let data;
   try { data = JSON.parse(last.replace(/^```(?:json)?\s*|\s*```$/g,'')); } catch { return null; }
   if (!data || (data.intro && (typeof data.intro !== 'string' || !namesTrack(data.intro,track)))) return null;
-  const result = { ...track, song:'', songUrl:'', video:'', videoUrl:'', reading:'' };
+  const result = { ...track, v:2, song:'', songUrl:'', video:'', videoUrl:'', why:'', meaning:'', reading:'' };
   for (const field of ['song','video']) {
     const link = source(data[field+'Url']);
     const text = clip(data[field],320);
@@ -73,6 +74,11 @@ export function parseStory(output, track) {
   }
   if (!result.song && !result.video) return null;
   result.reading = clip(data.reading,320);
+  // Longer-form notes need a source behind them: only keep them when a song or video source was accepted.
+  for (const field of ['why','meaning']) {
+    const text = clip(data[field],520);
+    if (text && !/https?:\/\//i.test(text) && (result.songUrl || result.videoUrl)) result[field] = text;
+  }
   if (data.intro && data.intro.length <= 320 && (!data.song || result.song) && (!data.video || result.video)) {
     return {...result,intro:clip(data.intro,320)};
   }
@@ -93,7 +99,7 @@ export async function savedStory(id) {
 export async function researchStory(track) {
   const file = join(storage,track.id+'.json');
   const saved = await savedStory(track.id);
-  if (saved && saved.title === track.title && saved.artist === track.artist) return saved;
+  if (saved && saved.v >= 2 && saved.title === track.title && saved.artist === track.artist) return saved;
   const upload = await videoDetails(track.id).catch(()=>null);
   const stdout = await runWriter(researchPrompt(track,upload),true);
   const story = parseStory(stdout,track);
@@ -109,7 +115,8 @@ export async function runWriter(prompt,search) {
   try {
     const args = [...(search ? ['--search'] : []),'exec','--ephemeral','--ignore-user-config','--skip-git-repo-check',
       '-s','read-only','--disable','shell_tool',...codexReasoningArgs(),'--json'];
-    if (process.env.CODEX_MODEL) args.push('-m',process.env.CODEX_MODEL);
+    // Low-cost latest Luna model by default; CODEX_MODEL overrides.
+    args.push('-m',process.env.CODEX_MODEL ?? 'gpt-6-luna');
     const job = run(process.env.CODEX_BIN || 'codex',[...args,prompt],
       { cwd, timeout:search ? 90000 : 8000, maxBuffer:4*1024*1024 });
     job.child.stdin?.end();

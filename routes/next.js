@@ -2,8 +2,9 @@ import { synthesize } from '../src/tts.js';
 import { spokenIntro } from '../src/track-context.js';
 import { stories, savedStory } from '../src/song-story.js';
 import express from 'express';
-import { dequeue, previousTrack, peekNext, getRecentPlays, consumeAndClearSkipKey } from '../src/state.js';
+import { dequeue, previousTrack, peekNext, getRecentPlays, getPlay, claimPlayOutcome, replayPlay } from '../src/state.js';
 import { handleInput } from '../src/router.js';
+import { completionFeedback } from '../src/play-outcome.js';
 import { sendFeedback, isRerankerEnabled } from '../src/reranker.js';
 
 const router = express.Router();
@@ -35,21 +36,27 @@ function refillFromHistory() {
 }
 
 router.post('/', async (req, res) => {
+  const replayPlayId = req.body?.replayPlayId;
+  if (replayPlayId != null) {
+    const replay = replayPlay(replayPlayId);
+    if (!replay) return res.status(404).json({ error: 'Unknown playback occurrence' });
+    if (replay.created && isRerankerEnabled()) {
+      sendFeedback(replay.play, 'replay', null, `play:${replay.play.id}:replay`);
+    }
+    return res.json({ playId: replay.play.id });
+  }
   const command = req.body?.command;
   const back = command === 'previous';
-  // Before dequeuing: the last play is the song that just finished naturally.
-  // Send a 'replay' preference signal unless the user explicitly skipped it.
-  if (!command && isRerankerEnabled()) {
-    const [justFinished] = getRecentPlays(1);
-    if (justFinished) {
-      const skippedKey = consumeAndClearSkipKey();
-      const finishedKey = `${justFinished.title}___${justFinished.artist ?? ''}`;
-      if (skippedKey !== finishedKey) {
-        sendFeedback({ title: justFinished.title, artist: justFinished.artist ?? '' }, 'replay');
-        console.log(`[Reranker] replay signal — "${justFinished.title}" by ${justFinished.artist ?? ''}`);
-      }
-    }
+  // Requests without an ended occurrence (including polling and failed loads)
+  // only advance the queue. Claim the outcome before any asynchronous work.
+  const completedPlayId = req.body?.completedPlayId;
+  const justFinished = getPlay(completedPlayId);
+  const completion = completionFeedback(justFinished, completedPlayId, command);
+  if (completion && claimPlayOutcome(completedPlayId, 'complete', 1) && isRerankerEnabled()) {
+    sendFeedback(justFinished, completion.event, null, completion.occurrenceId);
   }
+
+  if (req.body?.advance === false) return res.json({ ok: true });
 
   const track = back ? previousTrack() : dequeue();
   const queued = peekNext();

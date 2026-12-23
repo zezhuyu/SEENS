@@ -17,11 +17,15 @@
 .mobile-radio.waiting { background:var(--surface) }
 .mobile-radio.waiting :is(.hero,.player,.tab-panel) { display:none }
 .mobile-radio.waiting .content-wrap { position:static !important }
-.mobile-radio .tune-in-gate { gap:16px; padding:env(safe-area-inset-top) 0 calc(var(--nav-height) + max(0px, env(safe-area-inset-bottom) - 24px)) }
-.radio-mark { color:var(--accent); width:72px; height:72px; display:grid; place-items:center; border:1.5px solid color-mix(in srgb,currentColor 25%,transparent); border-radius:50% }
-.station-name { text-align:center; font-size:34px; letter-spacing:-.44px; font-weight:300 }
-.station-name div { margin-top:6px; font:500 16px var(--font-mono); letter-spacing:1.9px; color:var(--ink-3) }
-.mobile-radio .ti-btn { margin-top:4px; text-transform:none; background:var(--accent); color:var(--surface); font:600 17px var(--font-mono); letter-spacing:1.4px; padding:12px 28px }
+.mobile-radio .tune-in-gate { gap:clamp(20px,3.6dvh,36px); padding:env(safe-area-inset-top) max(24px,env(safe-area-inset-right)) calc(var(--nav-height) + max(0px, env(safe-area-inset-bottom) - 24px)) max(24px,env(safe-area-inset-left)) }
+.radio-mark { color:var(--accent); width:clamp(104px,17dvh,176px); height:clamp(104px,17dvh,176px); display:grid; place-items:center; border:2px solid color-mix(in srgb,currentColor 28%,transparent); border-radius:50% }
+.radio-mark svg { width:46%; height:46% }
+.station-name { text-align:center; font-size:clamp(52px,9dvh,96px); line-height:1; letter-spacing:-.03em; font-weight:300 }
+.station-name div { margin-top:clamp(10px,1.6dvh,18px); font:500 clamp(16px,2.4dvh,22px)/1.3 var(--font-sans); letter-spacing:.14em; color:var(--ink-2) }
+/* One big, thumb-sized action: 64px or taller, never under the home indicator. */
+.mobile-radio .ti-btn { margin-top:clamp(6px,1.4dvh,16px); min-width:min(78vw,340px); min-height:clamp(64px,8.4dvh,88px); text-transform:none; background:var(--accent); color:var(--surface); font:600 clamp(22px,3.2dvh,30px) var(--font-sans); letter-spacing:.01em; padding:0 44px; -webkit-tap-highlight-color:transparent; touch-action:manipulation; transition:transform .12s, opacity .15s }
+.mobile-radio .ti-btn:active:not(:disabled) { transform:scale(.97) }
+.mobile-radio .ti-btn:focus-visible { outline:3px solid var(--ink); outline-offset:4px }
 .radio-nav {
   position:absolute; z-index:22; bottom:max(12px,calc(env(safe-area-inset-bottom) - 12px)); left:50%; transform:translateX(-50%);
   display:flex; padding:3px; border:1px solid var(--line); border-radius:40px;
@@ -167,7 +171,69 @@ html:not(.electron), html:not(.electron) body, html:not(.electron) #root { overf
   font:600 clamp(24px,7dvh,36px)/1.22 var(--font-sans);
 }
 .clock-playing > span { display:block; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+.clock-playing .clock-icon { width:1em; height:1em; vertical-align:-.12em; margin-right:.2em }
 .clock-playing > .clock-line { margin-top:8px; min-height:1.22em; color:var(--accent); font-size:1.12em; font-weight:500 }
+/* Behind the song: a record sleeve with its liner notes. Cover first, notes set in a serif beneath it,
+   no panel. The cover throws a soft coloured light onto the ground so it belongs to the clock screen. */
+.clock-story-wrap { flex:none; container-type:inline-size; padding:0 max(3%,var(--right)) 2.6dvh max(3%,var(--left)) }
+.clock-story { position:relative; display:grid; grid-template-columns:auto minmax(0,1fr); gap:clamp(20px,3.6dvh,38px); align-items:end; max-width:min(1080px,100%); margin-inline:auto }
+.clock-art-frame { position:relative; width:fit-content; line-height:0; isolation:isolate }
+.clock-art-frame::before { content:""; position:absolute; inset:7% 5% -9%; z-index:-1; background:var(--art) center/cover; filter:blur(34px) saturate(1.35); opacity:.55; border-radius:24px; pointer-events:none }
+.clock-art { display:block; width:clamp(112px,28dvh,320px); aspect-ratio:1; object-fit:cover; border-radius:6px; background:var(--surface-2) }
+.clock-close { position:absolute; top:8px; right:8px; width:44px; height:44px; padding:0; border:0; border-radius:50%; display:grid; place-items:center; color:#fff; background:transparent; opacity:0; transition:opacity .25s }
+.clock-art-frame:hover .clock-close, .clock-close:focus-visible, .clock-story:focus-within .clock-close { opacity:1 }
+@media (hover:none) { .clock-close { opacity:.85 } }
+.clock-close::before { content:""; position:absolute; inset:6px; border-radius:50%; background:rgba(0,0,0,.5); z-index:-1 }
+.clock-close:focus-visible { outline:2px solid #fff; outline-offset:-2px }
+.clock-story-body { min-width:0; display:flex; flex-direction:column; align-items:flex-start; gap:14px; padding-bottom:4px }
+.clock-story-body p { margin:0; color:var(--ink); font:400 clamp(22px,3.9dvh,33px)/1.42 ui-serif,"New York","Iowan Old Style",Georgia,serif; text-wrap:pretty; animation:story-in .7s ease both; cursor:default;
+  display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:9; overflow:hidden }
+.clock-story-actions { display:flex; align-items:center; gap:22px; flex-wrap:wrap }
+.clock-pager { display:flex; gap:2px }
+.clock-pager button { width:22px; height:44px; padding:0; border:0; background:none; position:relative }
+.clock-pager button::after { content:""; position:absolute; left:3px; right:3px; top:21px; height:3px; border-radius:2px; background:var(--ink); opacity:.28; transition:opacity .25s }
+.clock-pager button.on::after { opacity:.95 }
+.clock-pager button:focus-visible { outline:2px solid var(--accent); border-radius:4px }
+.clock-hear { display:inline-flex; align-items:center; gap:12px; min-height:44px; padding:0; border:0; background:none; color:var(--ink); font:600 16px var(--font-sans); transition:opacity .2s }
+.clock-hear i { width:44px; height:44px; border-radius:50%; display:grid; place-items:center; background:var(--ink); color:var(--bg); transition:transform .2s }
+.clock-hear:hover i { transform:scale(1.06) }
+.clock-hear:disabled { opacity:.55 }
+.clock-hear:focus-visible { outline:2px solid var(--accent); outline-offset:4px; border-radius:999px }
+/* Reopen: the cover as a small thumbnail in the bottom-right corner, level with the song title. */
+.clock-story-wrap.closed { position:fixed; right:max(3%,var(--right)); bottom:calc(5dvh + 6px); padding:0; z-index:3 }
+.clock-reopen { width:56px; height:56px; padding:0; border:0; border-radius:6px; overflow:hidden; background:var(--surface-2); color:var(--ink); display:grid; place-items:center; opacity:.9; transition:opacity .2s, transform .2s }
+.clock-reopen:hover { opacity:1; transform:scale(1.05) }
+.clock-reopen:focus-visible { outline:2px solid var(--accent); outline-offset:3px }
+.clock-reopen img { width:100%; height:100%; object-fit:cover; display:block }
+@media (orientation:portrait) { .clock-story-wrap.closed { bottom:calc(9dvh + var(--nav-height) + 6px) } }
+@keyframes story-in { from { opacity:0; transform:translateY(8px) } to { opacity:1; transform:none } }
+@media (prefers-reduced-motion:reduce) { .clock-story-body p { animation:none } }
+/* Wide landscape screens: story on the left, clock on the right. */
+@media (min-width:900px) and (min-aspect-ratio:5/4) {
+  .mobile-radio.expanded.big-clock:has(.clock-story-wrap:not(.closed)) { display:grid; grid-template-columns:minmax(400px,42%) minmax(0,1fr); grid-template-rows:minmax(0,1fr) auto }
+  .mobile-radio.expanded.big-clock:has(.clock-story-wrap:not(.closed)) .hero { grid-column:2; grid-row:1; min-width:0 }
+  .mobile-radio.expanded.big-clock:has(.clock-story-wrap:not(.closed)) .clock-story-wrap { grid-column:1; grid-row:1; align-self:center; justify-self:stretch; display:flex; justify-content:center; padding:var(--nav-height) max(3%,var(--left)) 0; min-height:0; max-height:100%; overflow-y:auto; scrollbar-width:none }
+  .mobile-radio.expanded.big-clock:has(.clock-story-wrap:not(.closed)) .clock-playing { grid-column:1 / -1; grid-row:2 }
+  .mobile-radio.expanded.big-clock:has(.clock-story-wrap:not(.closed)) .clock-story { grid-template-columns:1fr; align-items:start; gap:clamp(18px,3.2dvh,30px); margin:0 auto; width:min(100%,38dvh); max-width:none }
+  .mobile-radio.expanded.big-clock:has(.clock-story-wrap:not(.closed)) .clock-art { width:100%; max-height:36dvh }
+  .mobile-radio.expanded.big-clock:has(.clock-story-wrap:not(.closed)) .clock-story-body p { font-size:clamp(18px,2.6dvh,24px); line-height:1.45 }
+  .mobile-radio.expanded.big-clock:has(.clock-story-wrap:not(.closed)) .clock { font-size:min(15vw,30dvh) }
+  .mobile-radio.expanded.big-clock:has(.clock-story-wrap:not(.closed)) .clock .sec { font-size:min(4.6vw,9dvh) }
+}
+/* macOS window (380px wide): same layout, smaller cover and type so the playlist keeps its room. */
+html.electron .clock-story-wrap { padding:0 16px 10px }
+html.electron .clock-story-wrap.closed { position:static; padding:0 16px 10px }
+html.electron .clock-reopen { width:44px; height:44px }
+html.electron .clock-story { gap:14px; max-width:none; align-items:center }
+html.electron .clock-art { width:92px; border-radius:6px }
+html.electron .clock-art-frame::before { display:none }
+html.electron .clock-close { opacity:0 }
+html.electron .clock-hear i { width:34px; height:34px }
+html.electron .clock-close { width:36px; height:36px; top:2px; right:2px }
+html.electron .clock-close::before { inset:5px }
+html.electron .clock-story-body p { font-size:14px; -webkit-line-clamp:5 }
+html.electron .clock-hear { min-height:34px; font-size:13px; gap:8px }
+@media (max-height:430px) { .clock-art { display:none } .clock-story { grid-template-columns:1fr } .clock-story-body p { -webkit-line-clamp:2 } }
 .clock-hint { margin:0 0 10px; font:18px/1.35 var(--font-sans); color:var(--ink-2) }
 .mobile-radio .settings-row input[type=checkbox] { width:22px; height:22px; accent-color:var(--accent) }
 @media (orientation:portrait) {

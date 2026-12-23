@@ -115,6 +115,7 @@ router.get('/', (req, res) => {
     workMin:     parseInt(getPref('session.workMin', '45')),
     restMin:     parseInt(getPref('session.restMin', '5')),
     ttsProvider,
+    discoveryFraction: Number(getPref('radio.discovery_fraction', '0.35')),
     availableAgents: AGENT_NAMES,
   });
 });
@@ -132,7 +133,11 @@ router.post('/listening', (req,res)=>{
 
 // POST /api/settings — update prefs
 router.post('/', (req, res) => {
-  const { 'tts.voice': voice, 'mood.energy': energy, prompt, workMin, restMin, location } = req.body;
+  const { 'tts.voice': voice, 'mood.energy': energy, prompt, workMin, restMin, location, 'radio.discovery_fraction': discoveryFraction } = req.body;
+  if (discoveryFraction !== undefined && (typeof discoveryFraction !== 'number' || !Number.isFinite(discoveryFraction) || discoveryFraction < 0 || discoveryFraction > 1)) {
+    return res.status(400).json({ error: 'Discovery fraction must be a number from 0 to 1' });
+  }
+  if (discoveryFraction !== undefined) setPref('radio.discovery_fraction', String(discoveryFraction));
   if (voice      !== undefined) setPref('tts.voice',       voice);
   if (energy     !== undefined) setPref('mood.energy',     energy);
   if (prompt     !== undefined) setPref('user.prompt',     prompt);

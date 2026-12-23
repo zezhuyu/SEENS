@@ -1,0 +1,14 @@
+[
+  {"title":"Hello, World!","artist":"A-B 123","id":"lib:helloworld___ab123"},
+  {"title":"Ｃａｆｅ́","artist":"BÉYONCÉ","id":"lib:café___béyoncé"},
+  {"title":"小幸運","artist":"田馥甄","id":"lib:小幸運___田馥甄"},
+  {"title":"寂寞寂寞就好","artist":"田馥甄","id":"lib:寂寞寂寞就好___田馥甄"},
+  {"title":"夜に駆ける","artist":"ＹＯＡＳＯＢＩ","id":"lib:夜に駆ける___yoasobi"},
+  {"title":"Song (Live)","artist":"Artist","id":"lib:songlive___artist"},
+  {"title":"Song","artist":"Artist","id":"lib:song___artist"},
+  {"title":"🎵","artist":"Artist","id":null},
+  {"title":"Song","artist":"🎸","id":null},
+  {"title":"","artist":"Artist","id":null},
+  {"title":"Song","artist":"","id":null},
+  {"title":"Track Ⅲ","artist":"Artist ②","id":"lib:trackiii___artist2"}
+]

@@ -79,6 +79,28 @@ test('Play retries a missing recording, replays an ended one and never dequeues'
   assert.deepEqual(calls,['retry','play','retry']);
 });
 
+test('intentional replay registers a new occurrence only after playback succeeds', async () => {
+  const window = {};
+  const requests = [];
+  const fetch = async (url, options) => {
+    requests.push([url, JSON.parse(options.body)]);
+    return {ok:true,json:async()=>({playId:9})};
+  };
+  runInNewContext(read('base-path.js').toString(),{window,fetch,location:{pathname:'/'}});
+  const track = {title:'Finished',streamUrl:'/api/stream/aaaaaaaaaaa',playId:8};
+  const audio = {src:track.streamUrl,error:null,ended:true,currentTime:200,play:async()=>{}};
+  await window.resumeSelection(audio,track,()=>{},()=>{});
+  assert.deepEqual(requests,[['/api/next',{replayPlayId:8}]]);
+  assert.equal(track.playId,9);
+  audio.ended = false;
+  await window.resumeSelection(audio,track,()=>{},()=>{});
+  audio.ended = true;
+  audio.play = async () => {throw Error('load failed');};
+  await window.resumeSelection(audio,track,()=>{},()=>{});
+  assert.equal(requests.length,1);
+  assert.equal(track.playId,9);
+});
+
 test('Tune In primes both players synchronously and silent playback cannot advance the queue', () => {
   const html = read('widget.html').toString();
   const setup = html.slice(html.indexOf('const silentSrc ='), html.indexOf('const homeScreen ='));

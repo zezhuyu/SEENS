@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Rate songs · Seens Radio</title>
+<style>
+:root{color-scheme:dark;font-family:system-ui,sans-serif;background:#141518;color:#efeff2}
+body{margin:0} main{max-width:42rem;margin:auto;padding:1.25rem;min-height:80vh}
+a{color:#a5bddc} h1{font-size:1.6rem;font-weight:600} p{line-height:1.5;color:#b7b9c1}
+section{background:#202126;border:1px solid #363840;padding:1.25rem;border-radius:16px;margin:1rem 0}
+button{font:inherit;color:inherit;background:#30333c;border:1px solid #505563;border-radius:10px;padding:.85rem 1rem;min-height:44px;cursor:pointer}
+button:disabled{opacity:.45;cursor:default} button:focus-visible,a:focus-visible{outline:3px solid #a5bddc}
+.actions{display:flex;flex-wrap:wrap;gap:.5rem;margin-top:1rem}.actions button{flex:1 1 42%}
+.primary{background:#a5bddc;color:#141518} progress{width:100%;accent-color:#a5bddc}
+audio{width:100%;margin-top:1rem} #status{min-height:1.5rem} pre{white-space:pre-wrap;overflow-wrap:anywhere}
+table{width:100%;border-collapse:collapse;font-size:.85rem} td,th{padding:.6rem .25rem;text-align:left;border-bottom:1px solid #363840}
+[hidden]{display:none!important}
+</style>
+<script src="base-path.js"></script>
+<script type="module" src="eval.js"></script>
+</head>
+<body><main>
+<a href="widget.html">← Radio</a>
+<h1>Rate songs to calibrate/evaluate</h1>
+<p>Listen to short previews and rate songs. Ratings stay separate from your taste profile unless you choose to calibrate.</p>
+<div class="actions"><button id="start" class="primary">Start fresh sample</button><button id="report" disabled>View report</button></div>
+<p id="status" role="status" aria-live="polite"></p>
+<section id="card" hidden>
+<progress id="progress" value="0" max="1" aria-label="Evaluation progress"></progress>
+<p id="counter"></p><h2 id="title"></h2><p id="artist"></p>
+<div id="preview" class="actions"></div>
+<audio id="audio" controls preload="none" hidden></audio>
+<div id="ratings" class="actions"></div>
+<p>Keyboard: P preview · 1–4 rate or choose · S skip comparison</p>
+</section>
+<section id="results" hidden><h2>Evaluation report</h2><div id="metrics"></div>
+<button id="calibrate">Use these ratings to calibrate</button><p id="profile" role="status"></p></section>
+</main></body></html>

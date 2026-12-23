@@ -9,13 +9,17 @@
 import express from 'express';
 import { createLyricLookup } from '../music/live-lyrics.js';
 import { transcribeTrack } from '../music/lyric-audio.js';
+import { getCachedRankedPool } from '../src/reranker.js';
+import { backfillFromPool } from '../src/availability-backfill.js';
+import { buildDecision } from '../src/decision-log.js';
+import { resolveTracksOrdered } from '../music/resolver.js';
 import { checkUpcoming } from '../music/queue-check.js';
 import { prefetchUpcomingLyrics } from '../music/lyric-prefetch.js';
 import { alignWithSkill, transcribeWithSkill } from '../music/skill-align.js';
 import { draftLyrics } from '../music/lyric-alignment.js';
 import { DATA_DIR, YTDLP } from '../src/paths.js';
 import { createAlternateLookup } from '../music/alternate-audio.js';
-import db, { getRecentPlays, peekNext, removeQueueItem } from '../src/state.js';
+import db, { getRecentPlays, peekNext, getPoolInputs, updateDecisionRecording, replaceUnavailableQueueItem } from '../src/state.js';
 import { musicGain } from '../music/loudness.js';
 import { createAudioCache } from '../music/audio-cache.js';
 import { execFile } from 'child_process';
@@ -75,8 +79,10 @@ export async function prepareQueuedAudio(row) {
     title:row.title, artist:row.artist, videoId:row.video_id, durationMs:row.duration_ms,
   }).catch(()=>null);
   if (!id) return false;
-  return db.prepare('UPDATE queue SET video_id = ?, stream_url = ? WHERE id = ? AND video_id IS ?')
+  const updated = db.prepare('UPDATE queue SET video_id = ?, stream_url = ? WHERE id = ? AND video_id IS ?')
     .run(id, '/api/stream/'+id, row.id, row.video_id).changes === 1;
+  if (updated) updateDecisionRecording(row, id, row.resolved_title ?? row.title);
+  return updated;
 }
 
 // Can this queued song's audio actually be fetched? Repair with another recording if not.
@@ -94,20 +100,31 @@ async function verifyQueuedRow(row) {
     videoId: row.video_id, durationMs: row.duration_ms,
   }).catch(() => null);
   if (!id) return false;
-  return db.prepare('UPDATE queue SET video_id = ?, stream_url = ? WHERE id = ? AND video_id IS ?')
+  const updated = db.prepare('UPDATE queue SET video_id = ?, stream_url = ? WHERE id = ? AND video_id IS ?')
     .run(id, '/api/stream/' + id, row.id, row.video_id).changes === 1;
+  if (updated) updateDecisionRecording(row, id, row.resolved_title ?? row.title);
+  return updated;
 }
 const queueState = { ok: new Set(), failed: new Map() };
 let checkingQueue = false;
+const queueUnavailable = [];
 const queueCheckTimer = setInterval(async () => {
   if (checkingQueue) return;
   checkingQueue = true;
   try {
     const result = await checkUpcoming({
       rows: peekNext(4), verify: verifyQueuedRow, state: queueState,
-      remove: row => {
-        if (removeQueueItem(row.id, row.video_id ?? null))
-          console.warn(`[Queue] Removed unplayable "${row.resolved_title ?? row.title}" — audio could not be fetched`);
+      remove: async row => {
+        const poolResult = getCachedRankedPool();
+        const result = await backfillFromPool({ poolResult, inputs: getPoolInputs(),
+          unavailable: [row, ...queueUnavailable], resolve: resolveTracksOrdered });
+        queueUnavailable.push(row, ...(result.failed ?? []));
+        if (queueUnavailable.length > 300) queueUnavailable.splice(0, queueUnavailable.length - 300);
+        const selection = result.selection ?? { selected: [], dropped: [], fallback_reason: 'no_cached_pool' };
+        if (!result.resolved.length && !selection.fallback_reason) selection.fallback_reason = 'no_playable_backfill';
+        const record = buildDecision({ trigger: 'availability-backfill', selection, poolResult,
+          cacheStatus: poolResult ? 'hit' : 'miss', resolved: result.resolved, failed: result.failed });
+        return replaceUnavailableQueueItem(row, result.resolved[0] ?? null, record);
       },
     });
     if (result.removed) console.log(`[Queue] Removed ${result.removed} unplayable song(s) from the playlist`);

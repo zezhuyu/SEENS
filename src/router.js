@@ -3,7 +3,7 @@ import { listeningProfile } from './listening.js';
 import { stories, storyContext, isStoryQuestion, savedStory, openingFor } from './song-story.js';
 import { generate, getActiveAgentName, isAgentActive, cancelCurrentCall } from './ai/index.js';
 import { freshTracks, sessionMix, songKey } from './session-mix.js';
-import { REFERENCE_SIZE, rerank, findSimilar, getCachedPreferenceReference, recommend, isRerankerEnabled } from './reranker.js';
+import { REFERENCE_SIZE, findSimilar, getCachedPreferenceReference, getPlaybackPool, refreshPreferenceReference, isRerankerEnabled } from './reranker.js';
 import { buildFastSystemPrompt, buildSystemPrompt } from './context.js';
 import { buildCachedRerankerSessionWithFallback } from './fast-dj-prompt.js';
 import { synthesize } from './tts.js';
@@ -18,6 +18,9 @@ import { callPlugin } from './plugin-runner.js';
 import { fetchSongDetail } from './track-context.js';
 import { alignIntroToFirstTrack, getTtsDeliveryPolicy, shouldRewriteMusicIntro } from './intro-policy.js';
 import { resolveQueueIntent, playbackCommand, allowDjSpeech } from './playback-policy.js';
+import { choosePlaylist, isAutomaticPlaylist, resolveSelection } from './playlist-selector.js';
+import { buildDecision } from './decision-log.js';
+import { getPoolInputs, recordDecision } from './state.js';
 import { isAcceptedTuneIn } from './tune-in-policy.js';
 
 // Truncate large text fields in plugin data before sending to the AI.
@@ -190,6 +193,7 @@ export async function handleInput(input, triggerType = 'user-chat', {
     ] : [],
   };
   const reference = getCachedPreferenceReference(REFERENCE_SIZE);
+  if (autonomous && !reference.length) refreshPreferenceReference().catch(() => {});
   const isAutoRefill = triggerType === 'auto-refill';
   const spotify = (isTuneInRequest || isAutoRefill) && getPref('spotify.access_token')
     ? spotifyMix({
@@ -217,7 +221,7 @@ export async function handleInput(input, triggerType = 'user-chat', {
   let cachedSession = (isTuneInRequest || isAutoRefill)
     ? buildCachedRerankerSessionWithFallback(picks, [], 8)
     : null;
-  if (spotifyFirst) cachedSession.reason = 'Spotify recommendations with YouTube audio';
+  if (spotifyFirst && cachedSession) cachedSession.reason = 'Spotify recommendations with YouTube audio';
   if (cachedSession && isTuneInRequest) cachedSession.play = cachedSession.play.slice(0, 5);
   if (cachedSession && isAutoRefill) {
     cachedSession = {
@@ -462,32 +466,7 @@ export async function handleInput(input, triggerType = 'user-chat', {
     broadcast('session-context', { context: djResponse.sessionContext });
   }
 
-  // Protect the no-ranker and timeout paths before starting resolution.
-  if (autonomous && !usedCachedSession && !djResponse.pluginAction && djResponse.play?.length) {
-    const count = djResponse.play.length;
-    const eligibleSongs = response => freshTracks([
-      ...(response.play ?? []), ...(response.candidates ?? []),
-    ], mix.blocked);
-    let eligible = eligibleSongs(djResponse);
-    if (!eligible.length && cachedSession) {
-      djResponse = cachedSession;
-      usedCachedSession = true;
-      eligible = cachedSession.play;
-    } else if (!eligible.length) {
-      try {
-        djResponse = await generate(systemPrompt, effectiveInput + '\nAll previous choices were repeats. Pick different songs by different artists.');
-      } catch (err) {
-        return { error: err.message };
-      }
-      if (abortIfStale()) return { ignored: true };
-      eligible = eligibleSongs(djResponse);
-      if (!eligible.length) return { error: 'No fresh tracks available for this session.' };
-    }
-    const play = sessionMix(eligible, count, { seed: mix.seed, recent });
-    const selected = new Set(play.map(songKey));
-    djResponse = { ...djResponse, play, candidates: eligible.filter(t => !selected.has(songKey(t))) };
-  }
-
+  const announcedPick = !usedCachedSession ? djResponse.play?.[0] : null;
   // Note: finalSay may be corrected after resolve — message stored after resolve step
 
   // ── Resolve tracks + TTS + reranker all in parallel ──────────────────────────
@@ -509,49 +488,6 @@ export async function handleInput(input, triggerType = 'user-chat', {
     resolvedTitle:  earlyActiveSong.title,
     resolvedArtist: earlyActiveSong.artist,
   } : null;
-
-  // ── Expand candidate pool for reranker ────────────────────────────────────────
-  // Merge play + candidates (DJ nominates extra songs without speaking about them).
-  // The intro is aligned to the winning track after resolution.
-  //
-  // When the model returns no candidates (gpt-5.4-mini often ignores the instruction),
-  // auto-supplement from the DB using findSimilar on play[0] so the reranker always
-  // has a meaningful pool to score — server-side fallback, doesn't rely on model compliance.
-  const extraCandidates = djResponse.candidates ?? [];
-  let rerankerPool = djResponse.play ?? [];
-  if (hasMusicCandidates && extraCandidates.length > 0) {
-    const seen = new Set(rerankerPool.map(t => `${t.title}___${t.artist ?? ''}`));
-    const fresh = extraCandidates.filter(t => !seen.has(`${t.title}___${t.artist ?? ''}`));
-    rerankerPool = [...rerankerPool, ...fresh];
-    console.log(`[Router:${triggerType}] ${ts()} reranker pool: ${rerankerPool.length} (${djResponse.play?.length ?? 0} play + ${fresh.length} candidates)`);
-  } else if (hasMusicCandidates && !usedCachedSession && isRerankerEnabled() && triggerType !== 'user-chat') {
-    // Model returned no candidates — auto-expand the pool so the reranker has
-    // enough songs to score. Run both DB sources in parallel (fast KNN lookups,
-    // no model inference) and merge unique results.
-    const seedTrack = djResponse.play[0];
-    const [similarResults, recommendResults] = await Promise.all([
-      findSimilar({ title: seedTrack.title, artist: seedTrack.artist ?? '' }, 15).catch(() => null),
-      recommend(15).catch(() => null),
-    ]);
-
-    const seen = new Set(rerankerPool.map(t => `${t.title}___${t.artist ?? ''}`));
-    const merged = [];
-    const sources = [];
-    for (const [results, label] of [[similarResults, 'findSimilar'], [recommendResults, 'recommend']]) {
-      if (!results?.length) continue;
-      const fresh = results.filter(r => !seen.has(`${r.title}___${r.artist ?? ''}`))
-        .map(r => ({ title: r.title, artist: r.artist, source: r.source ?? 'any' }));
-      for (const t of fresh) { seen.add(`${t.title}___${t.artist ?? ''}`); merged.push(t); }
-      if (fresh.length) sources.push(`${fresh.length} via ${label}`);
-    }
-
-    if (merged.length) {
-      rerankerPool = [...rerankerPool, ...merged];
-      console.log(`[Router:${triggerType}] ${ts()} reranker pool: ${rerankerPool.length} (${djResponse.play?.length ?? 0} play + ${sources.join(', ')} DB auto-candidates)`);
-    } else {
-      console.log(`[Router:${triggerType}] ${ts()} reranker pool: ${rerankerPool.length} (no DB candidates — reranker not seeded or no taste data yet)`);
-    }
-  }
 
   // ── "Similar to current song" intent ─────────────────────────────────────────
   // When the user asks for something similar, query the DB for acoustically close
@@ -583,51 +519,37 @@ export async function handleInput(input, triggerType = 'user-chat', {
     }
   }
 
-  rerankerPool = freshTracks(rerankerPool, mix.blocked);
-
-  // Decide whether the taste reranker should run.
-  //   • Background auto-fill / DJ recommendation → always rerank (improves variety)
-  //   • user-chat (any kind) → skip taste reranker; the DJ's picks and the
-  //     findSimilar enrichment above already serve the user's explicit intent.
-  const shouldRerank = hasMusicCandidates && isRerankerEnabled() &&
-    triggerType !== 'user-chat' && !usedCachedSession;
-
-  // Reranker is optional. Give it a short foreground budget; if it is cold,
-  // unavailable, crashed, or slow, keep the DJ-generated playlist/intro instead
-  // of holding playback for the full model/RPC timeout.
-  const RERANK_SOFT_TIMEOUT_MS = 20_000;
-  const optionalRerank = shouldRerank
-    ? new Promise(resolve => {
-        let settled = false;
-        const timer = setTimeout(() => {
-          if (settled) return;
-          settled = true;
-          console.warn(`[Router:${triggerType}] ${ts()} reranker soft-timeout — using DJ playlist directly`);
-          resolve(null);
-        }, RERANK_SOFT_TIMEOUT_MS);
-        rerank(rerankerPool)
-          .then(result => {
-            if (settled) return;
-            settled = true;
-            clearTimeout(timer);
-            resolve(result);
-          })
-          .catch(err => {
-            if (settled) return;
-            settled = true;
-            clearTimeout(timer);
-            console.warn(`[Router:${triggerType}] ${ts()} reranker unavailable — using DJ playlist directly:`, err.message);
-            resolve(null);
-          });
-      })
-    : Promise.resolve(null);
-
-  const progressiveResolution = (triggerType === 'user-chat' || usedCachedSession) && hasMusicCandidates
-    ? resolveTracksProgressively(djResponse.play)
-    : null;
-  const resolvePromise = progressiveResolution
-    ? progressiveResolution.first.then(track => track ? [track] : [])
-    : (hasTracks ? resolveTracksOrdered(djResponse.play) : Promise.resolve([]));
+  const automatic = hasMusicCandidates && isAutomaticPlaylist({
+    triggerType, isTuneInRequest, usedCachedSession, isSimilarRequest,
+    play: djResponse.play, playIntent: djResponse.playIntent, userText: trimmed,
+  });
+  const nominations = [...(djResponse.play ?? []), ...(djResponse.candidates ?? [])];
+  const poolState = automatic ? await getPlaybackPool(nominations) : {
+    poolResult: null, cacheStatus: 'bypass', unavailableReason: isSimilarRequest ? 'similar_request' :
+      djResponse.pluginAction ? 'plugin' : 'direct_request',
+  };
+  if (abortIfStale()) return { ignored: true };
+  const poolInputs = getPoolInputs();
+  const options = {
+    ...poolInputs, pool: poolState.poolResult?.songs ?? [],
+    exclusions: [...poolInputs.exclusions, ...(poolState.poolResult?.excluded_keys ?? [])],
+    desired: djResponse.play?.length ?? 0,
+    discoveryFraction: Number(getPref('radio.discovery_fraction', '0.35')),
+    announced: shouldSynthesize ? announcedPick : null,
+  };
+  const fallbackPlay = automatic && !poolState.poolResult?.songs?.length && autonomous
+    ? sessionMix(freshTracks(nominations, mix.blocked), djResponse.play.length, { seed: mix.seed, recent })
+    : djResponse.play ?? [];
+  const selection = choosePlaylist({ ...poolState, ...options, nominations, play: fallbackPlay, automatic });
+  const finalRanked = automatic && !selection.fallback_reason ? selection.selected : null;
+  if (automatic) djResponse = { ...djResponse, play: selection.selected.map(t => ({ ...t, source: ['spotify','youtube','any'].includes(t.source) ? t.source : 'any', id: undefined })) };
+  const progressiveResolution = !automatic && (triggerType === 'user-chat' || usedCachedSession) && hasMusicCandidates
+    ? resolveTracksProgressively(djResponse.play) : null;
+  const resolvePromise = automatic
+    ? resolveSelection(selection, resolveTracksOrdered, options)
+    : progressiveResolution
+      ? progressiveResolution.first.then(track => track ? [track] : [])
+      : (hasTracks ? resolveTracksOrdered(djResponse.play) : Promise.resolve([]));
 
   const ttsDelivery = getTtsDeliveryPolicy(triggerType, shouldSynthesize);
   const deferUserTts = ttsDelivery.deferred;
@@ -640,121 +562,7 @@ export async function handleInput(input, triggerType = 'user-chat', {
     reason => { ttsResult = { status: 'rejected', reason }; },
   );
 
-  console.log(`[Router:${triggerType}] ${ts()} starting resolve + TTS + optional reranker in parallel${progressiveResolution ? ' (first track foreground; queue background)' : ''}${!shouldSynthesize ? ' (TTS skipped — text-only Q&A)' : ''}`);
-  const [resolveResult, rerankResult] = await Promise.allSettled([
-    resolvePromise,
-    optionalRerank,
-  ]);
-
-  // ── Apply reranker ordering to resolved tracks ────────────────────────────────
-  // The reranker owns the final playable order. Earlier versions locked play[0]
-  // because the DJ intro was generated before reranking, but that made the UI
-  // ignore the top reranker result. We now reorder the queue by reranker score and
-  // correct the spoken intro later if the first playable track changes.
-
-  // ── Score threshold + retry loop ─────────────────────────────────────────────
-  // Songs are filtered by reranker_score >= threshold (configurable via settings).
-  // When no fill songs pass (and trigger is background), DJ is re-called up to
-  // RERANK_MAX_RETRIES times. After all retries, the reranker DB fallback fires.
-  // The top reranked playable song is allowed to become first.
-
-  const RERANK_MAX_RETRIES = 3;
-  const _thresholdRaw = getPref('reranker.score_threshold', null);
-  const scoreThreshold = _thresholdRaw !== null ? parseFloat(_thresholdRaw) : null;
-
-  function _applyThreshold(ranked) {
-    if (!ranked?.length) return [];
-    // Keep the reranker's real top songs, including AI candidates and DB
-    // auto-candidates. We resolve the final reranked playlist after scoring, so
-    // candidates are playable instead of serving as score-only context.
-    const fill = ranked;
-    if (scoreThreshold === null) return fill;        // no threshold — return all
-    return fill.filter(t => (t.reranker_score ?? 0) >= scoreThreshold);
-  }
-
-  // First attempt result
-  let finalDjResponse = djResponse;
-  let finalRanked     = null;
-  let dbFallbackSongs = null;   // set when DB recommend() was used — needs fresh resolve
-
-  if (rerankResult.status === 'fulfilled' && rerankResult.value?.length) {
-    const ranked    = rerankResult.value;
-    const playLen   = djResponse.play?.length ?? ranked.length;
-    const aiOrder    = (djResponse.play ?? []).slice(0, 5).map(t => `"${t.title}"`).join(' → ');
-    const rerankOrder = ranked.slice(0, 5).map(t => `"${t.title}"`).join(' → ');
-    const dropped    = ranked.length - playLen;
-    console.log(`[Router:${triggerType}] ${ts()} reranker done — pool ${ranked.length} → keep ${playLen}${dropped > 0 ? ` (dropped ${dropped} low-score)` : ''} | AI order: ${aiOrder}`);
-    console.log(`[Router:${triggerType}] ${ts()} reranker done — top: "${ranked[0]?.title}" by ${ranked[0]?.artist} | reranked: ${rerankOrder}`);
-
-    let qualifiedFill = _applyThreshold(ranked);
-
-    // Retry loop: only for background triggers (not user-chat, where the user explicitly asked)
-    const canRetry = triggerType !== 'user-chat' && scoreThreshold !== null;
-    if (qualifiedFill.length === 0 && canRetry) {
-      const rejectedSongs = new Set(rerankerPool.map(songKey));
-      let retries = 1;
-
-      while (retries < RERANK_MAX_RETRIES && qualifiedFill.length === 0) {
-        console.log(`[Router:${triggerType}] ${ts()} reranker: no songs above threshold ${scoreThreshold} — retry ${retries}/${RERANK_MAX_RETRIES - 1}`);
-        const rejectedList = [...rejectedSongs].slice(0, 20).join(', ');
-        const retryMsg = (
-          `The recommendation engine rejected all previous candidates (scores below threshold). ` +
-          `Please suggest a completely different set of songs. ` +
-          `Avoid these previously rejected songs: ${rejectedList}. ` +
-          `Build a full session with play list and plenty of candidates.`
-        );
-        let retryDjResponse;
-        try {
-          retryDjResponse = await generate(systemPrompt, retryMsg);
-        } catch (err) {
-          console.warn(`[Router:${triggerType}] retry AI call failed:`, err.message);
-          break;
-        }
-        const retryPool = freshTracks([
-          ...(retryDjResponse.play ?? []), ...(retryDjResponse.candidates ?? []),
-        ], mix.blocked).filter(t => !rejectedSongs.has(songKey(t)));
-        if (!retryPool.length) {
-          retries++;
-          continue;
-        }
-
-        const retryRanked = await rerank(retryPool).catch(() => null);
-        if (retryRanked?.length) {
-          qualifiedFill = _applyThreshold(retryRanked);
-          if (qualifiedFill.length > 0) {
-            finalDjResponse = retryDjResponse;
-            console.log(`[Router:${triggerType}] ${ts()} retry ${retries} succeeded — ${qualifiedFill.length} songs above threshold`);
-          }
-        }
-        for (const t of retryPool) rejectedSongs.add(songKey(t));
-        retries++;
-      }
-
-      // DB fallback: ask reranker to recommend from its own library
-      if (qualifiedFill.length === 0) {
-        console.log(`[Router:${triggerType}] ${ts()} all retries exhausted — falling back to reranker DB recommendation`);
-        const dbSongs = freshTracks(await recommend(Math.max(REFERENCE_SIZE, playLen)).catch(() => null) ?? [], mix.blocked);
-        if (dbSongs?.length) {
-          qualifiedFill = dbSongs.map(s => ({ title: s.title, artist: s.artist, source: s.source ?? 'any', reranker_score: s.reranker_score }));
-          dbFallbackSongs = qualifiedFill;   // flag for re-resolve after loop
-          console.log(`[Router:${triggerType}] ${ts()} DB fallback: ${qualifiedFill.length} songs from reranker library — will search + download via yt-dlp`);
-        } else {
-          console.warn(`[Router:${triggerType}] ${ts()} DB fallback empty — using raw reranked list`);
-          qualifiedFill = ranked;
-        }
-      }
-    }
-
-    const finalPlay = sessionMix(qualifiedFill, playLen, mix);
-    finalDjResponse = { ...finalDjResponse, play: finalPlay };
-    finalRanked = ranked;
-
-  } else if (rerankResult.status === 'rejected') {
-    console.warn(`[Router:${triggerType}] reranker skipped:`, rerankResult.reason?.message);
-  }
-
-  // Use finalDjResponse from here on (may differ from original djResponse after retries)
-  djResponse = finalDjResponse;
+  const [resolveResult] = await Promise.allSettled([resolvePromise]);
 
   let resolvedTracks = [];
   const defaultIntent = (triggerType === 'user-chat' && hasTracks) ? 'now' : 'end';
@@ -768,23 +576,18 @@ export async function handleInput(input, triggerType = 'user-chat', {
 
   const addToQueue = (intent === 'now' || intent === 'next') ? enqueueNext : enqueue;
 
-  // If reranker changed the final playlist, resolve that final order now. The
-  // parallel resolve above only covered the original DJ play[] list, before
-  // candidates/DB recommendations were allowed to win.
-  const needsFreshResolve = (finalRanked?.length || dbFallbackSongs?.length) && djResponse.play?.length;
-  if (needsFreshResolve) {
-    try {
-      if (abortIfStale()) return { ignored: true };
-      console.log(`[Router:${triggerType}] ${ts()} resolving final reranked playlist (${djResponse.play.length} songs) via yt-dlp`);
-      resolvedTracks = await resolveTracksOrdered(djResponse.play);
-      if (abortIfStale()) return { ignored: true };
-      addToQueue(resolvedTracks);
-      console.log(`[Router:${triggerType}] ${ts()} final reranked resolve done — ${resolvedTracks.length}/${djResponse.play?.length ?? 0} tracks queued (intent=${intent})`);
-      prewarmTracks(resolvedTracks);
-    } catch (err) {
-      console.warn(`[Router:${triggerType}] ${ts()} final reranked resolve failed:`, err.message);
-      try { addToQueue(djResponse.play.map(t => ({ source: t.source ?? 'any', title: t.title, artist: t.artist ?? '', uri: null }))); } catch {}
-    }
+  if (automatic) {
+    if (abortIfStale()) return { ignored: true };
+    const outcome = resolveResult.status === 'fulfilled' ? resolveResult.value : { resolved: [], failed: selection.selected.map(t => ({...t, exclusion_reason: "resolution_failed"})) };
+    resolvedTracks = outcome.resolved;
+    if (!resolvedTracks.length && !selection.fallback_reason) selection.fallback_reason = "no_playable_selection";
+    const record = buildDecision({ trigger: usedCachedSession ? 'cached-session' : isTuneInRequest ? 'tune-in' : triggerType,
+      selection, ...poolState, resolved: resolvedTracks, failed: outcome.failed });
+    const decisionId = recordDecision(record);
+    resolvedTracks = resolvedTracks.map(t => ({ ...t, decisionId }));
+    addToQueue(resolvedTracks);
+    djResponse = { ...djResponse, play: resolvedTracks };
+    prewarmTracks(resolvedTracks);
   } else if (resolveResult.status === 'fulfilled') {
     if (abortIfStale()) return { ignored: true };
     let resolvedRaw = resolveResult.value;
@@ -809,6 +612,8 @@ export async function handleInput(input, triggerType = 'user-chat', {
       const queuedTracks = progressiveResolution
         ? [...resolvedTracks, ...(djResponse.play ?? []).slice(resolvedTracks.length)]
         : resolvedTracks;
+      const decisionId = recordDecision(buildDecision({ trigger: triggerType, selection, ...poolState, resolved: resolvedTracks }));
+      for (const track of queuedTracks) track.decisionId = decisionId;
       addToQueue(queuedTracks);
       console.log(`[Router:${triggerType}] ${ts()} ${progressiveResolution ? 'first resolve' : 'resolve'} done — ${resolvedTracks.length}/${djResponse.play?.length ?? 0} tracks foreground (intent=${intent})`);
       if (progressiveResolution) {
@@ -839,7 +644,8 @@ export async function handleInput(input, triggerType = 'user-chat', {
   } else {
     if (abortIfStale()) return { ignored: true };
     console.warn(`[Router:${triggerType}] ${ts()} resolve failed:`, resolveResult.reason?.message);
-    try { addToQueue(djResponse.play.map(t => ({ source: t.source ?? 'any', title: t.title, artist: t.artist ?? '', uri: null }))); } catch {}
+    const decisionId = recordDecision(buildDecision({ trigger: triggerType, selection: {...selection, fallback_reason: "resolution_failed"}, ...poolState }));
+    try { addToQueue(djResponse.play.map(t => ({ ...t, decisionId }))); } catch {}
   }
 
   if ((isTuneInRequest || isAutoRefill) && resolvedTracks.length) {

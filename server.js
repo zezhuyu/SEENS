@@ -60,6 +60,7 @@ const { default: nextRoute }         = await import('./routes/next.js');
 const { default: tasteRoute }        = await import('./routes/taste.js');
 const { default: planRoute }         = await import('./routes/plan.js');
 const { default: settingsRoute }     = await import('./routes/settings.js');
+const { default: rerankerRoute }     = await import('./routes/reranker.js');
 const { default: transitionRoute }   = await import('./routes/transition.js');
 const { default: guideRoute }        = await import('./routes/guide.js');
 const { default: restPieceRoute }    = await import('./routes/rest-piece.js');
@@ -83,6 +84,8 @@ app.use('/api/next', nextRoute);
 app.use('/api/taste', tasteRoute);
 app.use('/api/plan', planRoute);
 app.use('/api/settings', settingsRoute);
+app.use('/api/reranker', rerankerRoute);
+app.use('/api/eval', (await import('./src/eval-service.js')).default);
 app.use('/api/transition', transitionRoute);
 app.use('/api/guide', guideRoute);
 app.use('/api/rest-piece', restPieceRoute);
@@ -255,7 +258,7 @@ globalThis.SEENS_SERVER_READY = new Promise((resolve, reject) => {
 
     // Start the long-running AI agent subprocess — must be first so all
     // subsequent generate() calls route to the persistent session.
-    import('./src/ai/AgentClient.js').then(({ agent }) => {
+    if (process.env.SEENS_BACKGROUND_TASKS !== '0') import('./src/ai/AgentClient.js').then(({ agent }) => {
       agent.start()
         .then(() => agent.reset())
         .then(() => console.log('[Server] AI conversation reset for fresh app session'))
@@ -275,25 +278,28 @@ globalThis.SEENS_SERVER_READY = new Promise((resolve, reject) => {
       console.log('[Server] Session reset on startup — ready for new session');
     });
 
-    // Start scheduler after server is up
-    import('./src/scheduler.js').then(({ startScheduler }) => startScheduler());
+    if (process.env.SEENS_BACKGROUND_TASKS !== '0') {
+      // Start scheduler after server is up
+      import('./src/scheduler.js').then(({ startScheduler }) => startScheduler());
 
-    // Background location auto-refresh (runs immediately, then every hour)
-    import('./src/location.js').then(({ startLocationRefresh }) => startLocationRefresh());
+      // Background location auto-refresh (runs immediately, then every hour)
+      import('./src/location.js').then(({ startLocationRefresh }) => startLocationRefresh());
 
-    // Proactive OAuth token refresh — keeps Spotify/YouTube/Google/Microsoft tokens
-    // perpetually valid so scheduled sessions never hit an expired token.
-    import('./src/token-refresh.js').then(({ startTokenRefresh }) => startTokenRefresh());
+      // Proactive OAuth token refresh — keeps Spotify/YouTube/Google/Microsoft tokens
+      // perpetually valid so scheduled sessions never hit an expired token.
+      import('./src/token-refresh.js').then(({ startTokenRefresh }) => startTokenRefresh());
 
-    // Refresh connected Spotify/YouTube/Apple libraries daily so taste and
-    // reranker candidates reflect current listening habits.
-    import('./music/sync.js').then(({ startPeriodicSync }) => startPeriodicSync());
+      // Refresh connected Spotify/YouTube/Apple libraries daily so taste and
+      // reranker candidates reflect current listening habits.
+      import('./music/sync.js').then(({ startPeriodicSync }) => startPeriodicSync());
 
-    // TTS cache pruning once a day
-    import('./src/tts.js').then(({ pruneCache }) => {
-      pruneCache();
-      setInterval(pruneCache, 24 * 60 * 60 * 1000);
-    });
+      // TTS cache pruning once a day
+      import('./src/tts.js').then(({ pruneCache }) => {
+        pruneCache();
+        setInterval(pruneCache, 24 * 60 * 60 * 1000);
+      });
+
+    }
 
     // Hot-reload .env — re-read when the file is manually edited so keys take
     // effect immediately without a server restart.

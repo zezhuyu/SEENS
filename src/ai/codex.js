@@ -24,7 +24,7 @@ if (!existsSync(join(CODEX_WORKSPACE, '.git'))) {
 const CODEX_BIN   = process.env.CODEX_BIN   ?? 'codex';
 // Default to a cheaper local Codex CLI model for this app.
 // Override via CODEX_MODEL env var if you need a different Codex-capable model.
-const CODEX_MODEL = process.env.CODEX_MODEL ?? 'gpt-5.6-sol';
+const CODEX_MODEL = process.env.CODEX_MODEL ?? 'gpt-6-luna';
 
 let currentProc = null;
 

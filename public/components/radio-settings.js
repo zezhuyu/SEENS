@@ -7,6 +7,7 @@ export class RadioSettings {
 
   render() {
     this.container.innerHTML = `
+      <div class="card"><a href="eval.html">Rate songs to calibrate/evaluate</a></div>
       <!-- AI Agent switcher -->
       <div class="card">
         <div class="label">AI Agent</div>

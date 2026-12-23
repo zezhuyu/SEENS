@@ -114,7 +114,7 @@ Restart the app after changing either value. All OAuth redirect URIs must match 
 AI_AGENT=claude          # or: codex
 ```
 
-When `AI_AGENT=codex`, the app defaults to `gpt-5.6-sol` Fast with low reasoning effort so music starts sooner. Fast mode uses more ChatGPT credits; set `CODEX_FAST_MODE=0` to disable it. Override the model or reasoning with `CODEX_MODEL=...` and `CODEX_REASONING_EFFORT=medium` (or `high`/`xhigh`) if you prefer deeper reasoning over response speed.
+When `AI_AGENT=codex`, the app defaults to `gpt-6-luna` with low reasoning effort so music starts sooner. Fast mode uses more ChatGPT credits; set `CODEX_FAST_MODE=0` to disable it. Override the model or reasoning with `CODEX_MODEL=...` and `CODEX_REASONING_EFFORT=medium` (or `high`/`xhigh`) if you prefer deeper reasoning over response speed.
 
 The low-latency DJ prompt includes a cached personalized reference from the reranker. After the first track is selected, Wikipedia lookup runs alongside media resolution with a 900ms foreground budget and adds a sourced fact without a second AI call. Override the budget with `DJ_WIKI_BUDGET_MS`.
 
@@ -426,3 +426,77 @@ Run `claude --version` or `codex --version` to confirm the CLI is installed and 
 
 **Port already in use**
 Change `SEENS_PORT=7477` to any free port in `.env` or your terminal environment, then restart the app. Update all OAuth redirect URIs in each provider's dashboard to match.
+
+### Recording identity and playback feedback
+
+The radio and Python reranker share a Unicode NFKC, lowercase, letters-and-numbers
+recording key. Titles and artists must both normalize to nonempty values.
+The shared test vectors are in `tests/fixtures/identity-vectors.json`.
+Version qualifiers in a title (such as Live) remain part of the key.
+
+Each selected track carries its `playId` from the plays table. A player-reported
+natural end supplies `completedPlayId` to `POST /api/next`; polling, manual
+navigation and failed delivery do not supply that field. Completion and manual
+skip share the terminal event ID `play:<id>`; explicit likes and dislikes use
+`play:<id>:<rating>` when a matching occurrence is available. Restarting an
+ended recording registers a fresh occurrence after playback starts, without
+advancing the queue. Feedback without a known occurrence has a null event ID.
+
+The reranker must be migrated before deploying this identity change. See its
+migration documentation for backup, dry-run, apply and revert procedures.
+Feedback delivery uses the existing best-effort bridge; occurrence IDs ensure
+duplicate requests cannot add duplicate reranker events.
+
+
+### Taste calibration and session feedback
+
+With the reranker enabled, send `POST /api/reranker/calibrate` with JSON
+`{"positives":[{"title":"Song A","artist":"Artist A"}],"negatives":[{"title":"Song B","artist":"Artist B"}]}`.
+The response includes the profile version, evidence counts, and available
+modalities. Repeat submissions are idempotent. Unavailable services return
+an error response. The existing reranker settings status includes profile
+health and scorer version.
+
+`POST /api/feedback` accepts `rating: "not_now"` with title and artist
+(and optional play ID) for temporary four-hour session feedback. It does not
+record a persistent radio like, dislike, or skip. Candidate ranking carries
+the scorer breakdown and version through the bridge.
+
+### Automatic playlist selection
+
+Tune In, automatic refill, cached sessions and recommendation-style chat use
+the versioned reranker candidate pool. The DJ's eligible announced opening is
+retained, and the selector fills remaining slots by preference with explicit
+dislike/recent-play exclusions and at most two picks per artist in a rolling
+ten-track window. The `radio.discovery_fraction` preference defaults to 0.2
+(minimum reserved discovery share, when eligible discovery candidates exist). It
+can be changed with `POST /api/settings` using the numeric
+`radio.discovery_fraction` field (0–1).
+Direct song requests and similar-song requests retain their dedicated paths.
+
+The ranked pool is cached for up to 30 minutes and checked against active
+profile/scorer versions. The foreground pool request has a 3.8-second deadline;
+unavailable pools fall back to the DJ list. Feedback invalidates the pool and
+refreshes the DJ preference reference. Unavailable automatic selections are
+replaced from the pool when possible without generating taste feedback.
+
+Read-only diagnostics:
+- `GET /api/reranker/status` reports build/launch identity and active versions.
+- `GET /api/reranker/decisions?limit=20` lists recent decisions.
+- `GET /api/reranker/decisions/:id` returns the ranked decision items, selection
+  adjustments, exclusions, fallback/cache status and resolved recording metadata.
+
+Decision IDs follow the queue rows into plays through additive SQLite migrations.
+
+### Recommender evaluation
+
+Open Settings → Rate songs to calibrate/evaluate (`eval.html`). The sampled
+profile/scorer versions and ratings are saved locally and resumable. Preview
+resolution is lazy; unavailable recordings are excluded from judgment and tracked
+in the report. Partial sessions can be reported immediately. Use the explicit
+calibration button to submit individual likes and dislikes as seed evidence.
+See [the evaluation protocol](docs/recommender-eval-protocol.md) for promotion
+criteria. On a state.db copy run `node scripts/eval-report.js <copy> <session-id>`
+(or the Electron runtime if the installed SQLite addon requires its ABI).
+Inspect one recording with `GET /api/reranker/trace?song=Title%7CArtist` for
+identity, exclusions, profile weights, decision scores and played occurrences.

@@ -1,4 +1,6 @@
+import { canonicalSongId } from './recording-identity.js';
 import { songKey } from './session-mix.js';
+import { buildRepeatInputs } from './repeat-policy.js';
 import Database from 'better-sqlite3';
 import { fileURLToPath } from 'url';
 import path from 'path';
@@ -32,7 +34,9 @@ db.exec(`
     source    TEXT NOT NULL,
     title     TEXT NOT NULL,
     artist    TEXT,
-    played_at INTEGER NOT NULL DEFAULT (unixepoch())
+    played_at INTEGER NOT NULL DEFAULT (unixepoch()),
+    outcome_sent INTEGER NOT NULL DEFAULT 0,
+    replay_of INTEGER
   );
 
   CREATE TABLE IF NOT EXISTS queue (
@@ -96,6 +100,14 @@ db.exec(`
 
 // ─── Migrations ───────────────────────────────────────────────────────────────
 // Add columns that may not exist in older DB files
+const playCols = db.prepare("PRAGMA table_info(plays)").all().map(r => r.name);
+if (!playCols.includes('outcome_sent')) {
+  db.exec('ALTER TABLE plays ADD COLUMN outcome_sent INTEGER NOT NULL DEFAULT 0');
+}
+if (!playCols.includes('outcome')) db.exec('ALTER TABLE plays ADD COLUMN outcome TEXT');
+if (!playCols.includes('listen_frac')) db.exec('ALTER TABLE plays ADD COLUMN listen_frac REAL');
+if (!playCols.includes('replay_of')) db.exec('ALTER TABLE plays ADD COLUMN replay_of INTEGER');
+db.exec('CREATE UNIQUE INDEX IF NOT EXISTS plays_replay_of ON plays(replay_of) WHERE replay_of IS NOT NULL');
 const queueCols = db.prepare("PRAGMA table_info(queue)").all().map(r => r.name);
 if (!queueCols.includes('duration_ms')) db.exec('ALTER TABLE queue ADD COLUMN duration_ms INTEGER');
 for (const col of ['video_id', 'stream_url', 'preview_url', 'artwork_url', 'resolved_title', 'resolved_artist']) {
@@ -103,6 +115,67 @@ for (const col of ['video_id', 'stream_url', 'preview_url', 'artwork_url', 'reso
     db.exec(`ALTER TABLE queue ADD COLUMN ${col} TEXT`);
     console.log(`[DB] Migrated: added queue.${col}`);
   }
+}
+
+if (!playCols.includes('decision_id')) db.exec('ALTER TABLE plays ADD COLUMN decision_id INTEGER');
+if (!queueCols.includes('decision_id')) db.exec('ALTER TABLE queue ADD COLUMN decision_id INTEGER');
+if (!queueCols.includes('decision_song_key')) db.exec('ALTER TABLE queue ADD COLUMN decision_song_key TEXT');
+db.exec(`
+  CREATE TABLE IF NOT EXISTS decisions (
+    id INTEGER PRIMARY KEY, trigger TEXT NOT NULL, created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+    profile_version INTEGER, scorer_version TEXT, pool_size INTEGER NOT NULL,
+    fallback_reason TEXT, cache_status TEXT
+  );
+  CREATE TABLE IF NOT EXISTS decision_items (
+    decision_id INTEGER NOT NULL REFERENCES decisions(id), rank INTEGER NOT NULL,
+    song_key TEXT NOT NULL, source TEXT, score REAL, adjustments_json TEXT, breakdown_json TEXT,
+    selected INTEGER NOT NULL, exclusion_reason TEXT, resolved_video_id TEXT, resolved_title TEXT,
+    PRIMARY KEY(decision_id, rank)
+  );
+`);
+export const recordDecision = db.transaction(record => {
+  const id = Number(db.prepare(`INSERT INTO decisions
+    (trigger,profile_version,scorer_version,pool_size,fallback_reason,cache_status)
+    VALUES (@trigger,@profile_version,@scorer_version,@pool_size,@fallback_reason,@cache_status)`).run(record).lastInsertRowid);
+  const insert = db.prepare(`INSERT INTO decision_items
+    (decision_id,rank,song_key,source,score,adjustments_json,breakdown_json,selected,exclusion_reason,resolved_video_id,resolved_title)
+    VALUES (@decision_id,@rank,@song_key,@source,@score,@adjustments_json,@breakdown_json,@selected,@exclusion_reason,@resolved_video_id,@resolved_title)`);
+  for (const item of record.items) insert.run({...item, decision_id: id});
+  return id;
+});
+export function listDecisions(limit = 20) {
+  return db.prepare('SELECT * FROM decisions ORDER BY id DESC LIMIT ?').all(limit);
+}
+export function getDecision(id) {
+  const decision = db.prepare('SELECT * FROM decisions WHERE id=?').get(id);
+  return decision ? {...decision, items: db.prepare('SELECT * FROM decision_items WHERE decision_id=? ORDER BY rank').all(id)} : null;
+}
+export function updateDecisionRecording(row, videoId, title) {
+  if (row.decision_id) db.prepare('UPDATE decision_items SET resolved_video_id=?, resolved_title=? WHERE decision_id=? AND song_key=?')
+    .run(videoId ?? null, title ?? null, row.decision_id, row.decision_song_key);
+}
+export function markDecisionUnavailable(row) {
+  if (row.decision_id) db.prepare("UPDATE decision_items SET selected=0, exclusion_reason='unavailable' WHERE decision_id=? AND song_key=?")
+    .run(row.decision_id, row.decision_song_key);
+}
+export function getPoolInputs() {
+  const plays = db.prepare('SELECT title,artist,played_at,outcome,listen_frac FROM plays ORDER BY played_at DESC,id DESC').all();
+  const nowSec = Math.floor(Date.now() / 1000);
+  const startedAt = parseInt(getPref('session.started_at', '0')) || 0;
+  const since = startedAt > 0 ? startedAt : nowSec - 3 * 3600;
+  const { penalties } = buildRepeatInputs(plays, nowSec, startedAt);
+  const sessionPlays = plays.filter(p => p.played_at >= since);
+  const heard = plays.map(canonicalSongId).filter(Boolean);
+  const known = new Set(heard);
+  const dislikes = db.prepare("SELECT title,artist FROM feedback WHERE rating='dislike'").all();
+  const suggested = getRecentSuggestions(2000).filter(t => !known.has(canonicalSongId(t))).slice(0, 200);
+  const queued = getQueueTracks();
+  const artistCounts = {};
+  for (const track of queued.slice(-9)) {
+    const artist = track.artist?.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+    if (artist) artistCounts[artist] = (artistCounts[artist] ?? 0) + 1;
+  }
+  return { recent: sessionPlays, repeatPenalties: penalties, heard: plays, exclusions: [...queued, ...dislikes], suggested, artistCounts };
 }
 
 // ─── Prefs ────────────────────────────────────────────────────────────────────
@@ -197,8 +270,8 @@ export function getQueueTracks() {
 
 const QUEUE_INSERT_SQL = `
   INSERT INTO queue
-    (position, track_id, source, title, artist, uri, video_id, stream_url, preview_url, artwork_url, resolved_title, resolved_artist, duration_ms)
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    (position, track_id, source, title, artist, uri, video_id, stream_url, preview_url, artwork_url, resolved_title, resolved_artist, duration_ms, decision_id, decision_song_key)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `;
 
 function insertTrack(stmt, pos, t) {
@@ -216,6 +289,8 @@ function insertTrack(stmt, pos, t) {
     t.resolvedTitle ?? null,
     t.resolvedArtist ?? null,
     t.durationMs ?? null,
+    t.decisionId ?? t.decision_id ?? null,
+    t.selection_key ?? t.decision_song_key ?? canonicalSongId(t),
   );
 }
 
@@ -241,6 +316,26 @@ function uniqueQueueTracks(tracks, front) {
   }
   return result;
 }
+
+// Replace only the original, still-queued occurrence at its existing position.
+export const replaceUnavailableQueueItem = db.transaction((row, replacement, record = null) => {
+  const current = db.prepare('SELECT * FROM queue WHERE id=? AND video_id IS ?').get(row.id, row.video_id ?? null);
+  if (!current) return false;
+  if (replacement) {
+    const duplicate = db.prepare('SELECT * FROM queue WHERE id != ?').all(row.id).some(other =>
+      canonicalSongId(other) === canonicalSongId(replacement) ||
+      (replacement.videoId && other.video_id === replacement.videoId));
+    if (duplicate) return false;
+  }
+  if (!removeQueueItem(row.id, row.video_id ?? null)) return false;
+  if (record) {
+    const decisionId = recordDecision(record);
+    if (replacement) replacement = {...replacement, decisionId};
+  }
+  markDecisionUnavailable(row);
+  if (replacement) insertTrack(db.prepare(QUEUE_INSERT_SQL), current.position, replacement);
+  return true;
+});
 
 export function enqueue(tracks) {
   tracks = uniqueQueueTracks(tracks,false);
@@ -268,6 +363,8 @@ export function hydrateQueuedTracks(tracks) {
     WHERE lower(title) = lower(?) AND lower(COALESCE(artist, '')) = lower(?)
   `);
   for (const track of tracks) {
+    const row = db.prepare("SELECT decision_id, decision_song_key FROM queue WHERE lower(title)=lower(?) AND lower(COALESCE(artist,''))=lower(?)").get(track.title, track.artist ?? '');
+    if (row?.decision_id) updateDecisionRecording(row, track.videoId, track.resolvedTitle ?? track.title);
     update.run(
       track.id ?? null,
       track.source ?? 'any',
@@ -298,22 +395,23 @@ export const previousTrack = db.transaction(() => {
   const previous = history.at(-1);
   enqueueNext([current]);
   setPref('session.playback_history', JSON.stringify(history));
-  db.prepare('INSERT INTO plays (track_id, source, title, artist) VALUES (?, ?, ?, ?)').run(
-    previous.id, previous.source, previous.title, previous.artist
+  const { lastInsertRowid } = db.prepare('INSERT INTO plays (track_id, source, title, artist, decision_id) VALUES (?, ?, ?, ?, ?)').run(
+    previous.id, previous.source, previous.resolvedTitle ?? previous.title, previous.resolvedArtist ?? previous.artist, previous.decisionId ?? previous.decision_id ?? null
   );
-  return previous;
+  return { ...previous, playId: Number(lastInsertRowid) };
 });
 
-export function dequeue() {
+export const dequeue = db.transaction(() => {
   const row = db.prepare('SELECT * FROM queue ORDER BY position ASC LIMIT 1').get();
   if (!row) return null;
   db.prepare('DELETE FROM queue WHERE id = ?').run(row.id);
-  db.prepare('INSERT INTO plays (track_id, source, title, artist) VALUES (?, ?, ?, ?)').run(
-    row.track_id, row.source, row.title, row.artist
+  const { lastInsertRowid } = db.prepare('INSERT INTO plays (track_id, source, title, artist, decision_id) VALUES (?, ?, ?, ?, ?)').run(
+    row.track_id, row.source, row.resolved_title ?? row.title, row.resolved_artist ?? row.artist, row.decision_id
   );
   // Normalize snake_case DB columns → camelCase for the player
   const track = {
     ...row,
+    playId: Number(lastInsertRowid),
     videoId:        row.video_id,
     durationMs:     row.duration_ms,
     streamUrl:      row.stream_url,
@@ -328,7 +426,7 @@ export function dequeue() {
     setPref('session.playback_history', JSON.stringify(history.slice(-30)));
   }
   return track;
-}
+});
 
 export function peekNext(limit = 2) {
   return db.prepare('SELECT * FROM queue ORDER BY position ASC LIMIT ?').all(limit);
@@ -362,7 +460,7 @@ export function skipToIndex(n) {
 
 // ─── Plays ────────────────────────────────────────────────────────────────────
 export function getRecentPlays(limit = 20) {
-  return db.prepare('SELECT * FROM plays ORDER BY played_at DESC LIMIT ?').all(limit);
+  return db.prepare('SELECT * FROM plays ORDER BY played_at DESC, id DESC LIMIT ?').all(limit);
 }
 
 // ─── Suggestions ─────────────────────────────────────────────────────────────
@@ -585,15 +683,28 @@ export function getTemporalPlaysProfile() {
   return lines.length ? lines.join('\n') : null;
 }
 
-// ─── Reranker skip tracking ───────────────────────────────────────────────────
-// Lets routes/next.js know the current song was skipped (not naturally completed)
-// so it doesn't incorrectly send a 'replay' preference signal.
-let _lastSkippedKey = null;
-export function markRerankerSkip(key) { _lastSkippedKey = key; }
-export function consumeAndClearSkipKey() {
-  const k = _lastSkippedKey;
-  _lastSkippedKey = null;
-  return k;
+// Only a known occurrence can be finalized. The conditional update claims it once.
+export function getPlay(id) {
+  if (!Number.isSafeInteger(id) || id <= 0) return null;
+  return db.prepare('SELECT * FROM plays WHERE id = ?').get(id) ?? null;
+}
+
+// Replaying the same ended selection creates a new occurrence without dequeuing.
+export const replayPlay = db.transaction(id => {
+  const original = getPlay(id);
+  if (!original || !canonicalSongId(original)) return null;
+  const existing = db.prepare('SELECT * FROM plays WHERE replay_of = ?').get(id);
+  if (existing) return { play: existing, created: false };
+  const { lastInsertRowid } = db.prepare(
+    'INSERT INTO plays (track_id, source, title, artist, replay_of, decision_id) VALUES (?, ?, ?, ?, ?, ?)'
+  ).run(original.track_id, original.source, original.title, original.artist, id, original.decision_id);
+  return { play: getPlay(Number(lastInsertRowid)), created: true };
+});
+
+export function claimPlayOutcome(id, outcome = null, listenFrac = null) {
+  const frac = Number.isFinite(listenFrac) ? Math.max(0, Math.min(1, listenFrac)) : null;
+  return db.prepare('UPDATE plays SET outcome_sent = 1, outcome = ?, listen_frac = ? WHERE id = ? AND outcome_sent = 0')
+    .run(outcome, outcome === 'complete' && frac == null ? 1 : frac, id).changes === 1;
 }
 
 export default db;

@@ -95,7 +95,7 @@ export class RadioPlayer {
       if (prompt) prompt.style.display = 'none';
       this.togglePlay();
     });
-    this.$('btn-next').addEventListener('click', () => this.skipNext());
+    this.$('btn-next').addEventListener('click', () => this.skipNext(null, false, null, true));
 
     this.$('volume-slider').addEventListener('input', e => {
       this.mix.setVolume(e.target.value/100);
@@ -129,7 +129,8 @@ export class RadioPlayer {
       this.playNextTTS();
       if (this.ttsPlaying) return;
       this.mix.finish();
-      if (this._coldStartTrack || this._skipAfterTTS) this.skipNext();
+      if (this._coldStartTrack || this._skipAfterTTS) this.skipNext(null, false,
+        this._coldStartTrack ? null : this._skipAfterTTS?.playId);
     };
     this.ttsAudio.addEventListener('ended',finish);
     this.ttsAudio.addEventListener('error',finish);
@@ -333,13 +334,9 @@ export class RadioPlayer {
     if (msg.ttsUrl) {
       this.enqueueTTS(msg.ttsUrl);
     } else if (this._coldStartTrack) {
-      const track = this._coldStartTrack;
       this._coldStartTrack = null;
-      fetch('/api/next', { method: 'POST' })
-        .then(r => r.json())
-        .then(({ upNext }) => this.updateUpNext(upNext))
-        .catch(() => {});
-      this.playTrack(track);
+      // Use the server-selected track, including its playback occurrence.
+      this.skipNext();
     }
   }
 
@@ -397,7 +394,8 @@ export class RadioPlayer {
       log('TTS ERR', e.message);
       this.ttsPlaying = false;
       this.mix.finish();
-      if (this._coldStartTrack || this._skipAfterTTS) this.skipNext();
+      if (this._coldStartTrack || this._skipAfterTTS) this.skipNext(null, false,
+        this._coldStartTrack ? null : this._skipAfterTTS?.playId);
     });
   }
 
@@ -461,10 +459,16 @@ export class RadioPlayer {
     }
   }
 
-  async skipNext(command = null, keepVoice = false) {
+  async skipNext(command = null, keepVoice = false, completedPlayId = null, manual = false) {
     if (this.moving) return;
     this.moving = true;
     const wasPlaying = !this.audio.paused;
+    if ((command || manual) && this.isPlaying && this.playingSong) {
+      fetch('/api/feedback', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({ ...this.playingSong, rating:'skip', playId:this.playbackTrack?.playId }),
+      }).catch(()=>{});
+    }
     if (!keepVoice) {
       this.ttsQueue = [];
       this.ttsPlaying = false;
@@ -479,7 +483,7 @@ export class RadioPlayer {
     this._coldStartTrack = null;
     this._skipAfterTTS = false;
     try {
-      const res = await fetch('/api/next', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({command})});
+      const res = await fetch('/api/next', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({command, completedPlayId})});
       const {track,upNext,intro,message} = await res.json();
       this.updateUpNext(upNext);
       if (!track) {
@@ -504,9 +508,9 @@ export class RadioPlayer {
   async onTrackEnded() {
     this.setPlaying(false);
     this.stopProgressPoll();
-    if (this.ttsPlaying && this.mix.outgoing) await this.skipNext(null,true);
-    else if (this.ttsPlaying) this._skipAfterTTS = true;
-    else await this.skipNext();
+    if (this.ttsPlaying && this.mix.outgoing) await this.skipNext(null,true,this.playbackTrack?.playId);
+    else if (this.ttsPlaying) this._skipAfterTTS = { playId: this.playbackTrack?.playId };
+    else await this.skipNext(null,false,this.playbackTrack?.playId);
   }
 
   async sendChat() {

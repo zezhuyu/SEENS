@@ -85,8 +85,20 @@ window.resumeSelection = async function(audio, track, retry, blocked) {
   if (!(track.streamUrl || track.stream_url || track.previewUrl) || !audio.src || audio.error) {
     return retry();
   }
-  if (audio.ended) audio.currentTime = 0;
-  try { await audio.play(); }
+  const replay = audio.ended;
+  if (replay) audio.currentTime = 0;
+  try {
+    await audio.play();
+    if (replay && Number.isSafeInteger(track.playId)) {
+      // Register only after playback starts successfully. Retrying the request
+      // for the old occurrence returns the same new occurrence on the server.
+      const response = await fetch('/api/next', {
+        method: 'POST', headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({ replayPlayId: track.playId }),
+      }).then(res => res.ok ? res.json() : null).catch(() => null);
+      if (Number.isSafeInteger(response?.playId)) track.playId = response.playId;
+    }
+  }
   catch (error) {
     if (error.name === 'NotAllowedError') blocked();
     else if (error.name !== 'AbortError') return retry();

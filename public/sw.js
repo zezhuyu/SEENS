@@ -1,9 +1,9 @@
 // Resolve the app shell against this worker's scope, including /seens/ on the gateway.
 const scope = self.registration.scope;
 const cachePrefix = 'seens-radio:' + scope + ':';
-const cacheName = cachePrefix + 'v32';
+const cacheName = cachePrefix + 'v48';
 const shell = new Set([
-  './', 'widget.html', 'index.html', 'base-path.js', 'radio-mix.js', 'now-playing.js', 'listening.js', 'app.js', 'styles/main.css', 'styles/mobile-radio.css', 'styles/player.css',
+  './', 'widget.html', 'index.html', 'base-path.js', 'focus-zoom.js', 'radio-mix.js', 'now-playing.js', 'listening.js', 'app.js', 'styles/main.css', 'styles/mobile-radio.css', 'styles/player.css',
   'components/radio-player.js', 'components/radio-profile.js', 'components/radio-settings.js',
   'manifest.json', 'apple-touch-icon.png', 'icons/icon-192.png', 'icons/icon-512.png',
 ].map(asset => new URL(asset, scope).href));

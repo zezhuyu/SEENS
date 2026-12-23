@@ -2,6 +2,7 @@
 // sources at the natural end while the independent DJ deck keeps speaking.
 window.createRadioMix = function(music, voice, volume) {
   let context, musicGain, voiceGain, timer, generation = 0;
+  let wantPlaying = false;
   let level = .55, speaking = false, outgoing = false, waiting = false;
   const bed = .13;
   const target = () => volume * level * (speaking ? bed : 1);
@@ -39,6 +40,20 @@ window.createRadioMix = function(music, voice, volume) {
     else voice.volume = volume;
     apply(0.04);
   }
+  function keepAlive() {
+    // iOS suspends Web Audio when the app goes to the home screen unless the
+    // page declares itself a media-playback session; resume if it was cut anyway.
+    try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch {}
+    if (!context || context.keepAliveBound) return;
+    context.keepAliveBound = true;
+    const revive = () => {
+      if (context.state !== 'running') context.resume().catch(()=>{});
+      if (wantPlaying && music.paused && !music.ended && music.src) music.play().catch(()=>{});
+    };
+    context.addEventListener('statechange',revive);
+    document.addEventListener('visibilitychange',revive);
+    window.addEventListener('pageshow',revive);
+  }
   function unlock() {
     // iPhone media elements can ignore volume writes. Use Web Audio gain
     // controls for both sources, created within the Tune In gesture.
@@ -59,6 +74,7 @@ window.createRadioMix = function(music, voice, volume) {
       } catch { /* Native element volume remains available on other browsers. */ }
     }
     context?.resume().catch(()=>{});
+    keepAlive();
     setVolume(volume);
   }
   function play() {
@@ -67,7 +83,8 @@ window.createRadioMix = function(music, voice, volume) {
     waiting = false;
     apply(speaking ? 1.4 : .65);
   }
-  music.addEventListener('playing',play);
+  music.addEventListener('playing',()=>{ wantPlaying = true; play(); });
+  music.addEventListener('pause',()=>{ if (document.visibilityState === 'visible') wantPlaying = false; });
   function track(id) {
     const token = ++generation;
     outgoing = false;

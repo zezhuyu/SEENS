@@ -19,12 +19,13 @@
  */
 
 import { songKey } from './session-mix.js';
+import { canonicalSongId } from './recording-identity.js';
 import { spawn }          from 'child_process';
 import readline           from 'readline';
 import fs                 from 'fs';
 import path               from 'path';
 import { fileURLToPath }  from 'url';
-import { getPref, setPref } from './state.js';
+import { getPref, setPref, getPoolInputs } from './state.js';
 import { userPath, YTDLP } from './paths.js';
 import { getWeather } from './weather.js';
 import { listeningProfile } from './listening.js';
@@ -35,16 +36,7 @@ const DEFAULT_SCRIPT = path.join(ROOT, 'seens-reranker', 'subprocess_main.py');
 const DEFAULT_BINARY = userPath('reranker', 'seens-reranker');
 const DEFAULT_BINARY_PACKAGE = userPath('reranker', 'seens-reranker-package', 'seens-reranker');
 
-// ─── Canonical song ID ────────────────────────────────────────────────────────
-// Must match Python's _canonical_key() in seens-reranker/reranker/sync.py:
-//   norm = re.sub(r"[^a-z0-9]", "", s.lower())
-//   key  = f"lib:{norm(title)}___{norm(artist)}"
-// Using a unified scheme everywhere (seeding, reranking, feedback) so DB
-// lookups always hit — Spotify URIs dropped as IDs in favour of canonical keys.
-function _norm(s) { return (s || '').toLowerCase().replace(/[^a-z0-9]/g, ''); }
-export function canonicalSongId(track) {
-  return `lib:${_norm(track.title)}___${_norm(track.artist || '')}`;
-}
+export { canonicalSongId } from './recording-identity.js';
 const RERANKER_URL  = process.env.RERANKER_URL ?? 'http://127.0.0.1:7480';
 const CONNECT_TIMEOUT  = 3_000;
 const RERANK_TIMEOUT   = 120_000;   // model inference once loaded (runs in parallel — latency ok)
@@ -60,13 +52,13 @@ let _warmupPromise = null;        // resolves true (ready) or false (failed) onc
 let _restartTimer  = null;        // debounce handle for auto-restart
 let _stopRequested = false;       // suppress restart when disableReranker() intentionally stops it
 let _restartAttempts = 0;         // bounded crash-loop protection
-let _preferenceReference = (() => {
-  try {
-    const cached = JSON.parse(getPref('reranker.preference_reference', '[]'));
-    return Array.isArray(cached) ? cached : [];
-  } catch { return []; }
-})();
-let _preferenceRefreshInFlight = null;
+let poolCache = null;
+try { poolCache = JSON.parse(getPref('reranker.ranked_pool', 'null')); } catch { /* malformed cache */ }
+let poolRefresh = null;
+let poolRefreshGeneration = -1;
+let activeVersions = null;
+let cacheGeneration = 0;
+let activeLaunch = null;
 
 export function isRerankerInstalled() {
   try { return !!_launchTarget(); } catch { return false; }
@@ -133,6 +125,8 @@ function _spawnSubprocess() {
   const launch = _launchTarget();
   if (!launch) throw new Error('No reranker binary or script available');
   console.log(`[Reranker] spawning subprocess: ${launch.command} ${launch.args.join(' ')}`);
+  activeLaunch = launch;
+  activeVersions = null;
   _proc = spawn(launch.command, launch.args, {
     cwd: launch.cwd ?? process.cwd(),
     stdio: ['pipe', 'pipe', 'inherit'],
@@ -154,6 +148,8 @@ function _spawnSubprocess() {
   _proc.on('exit', (code, signal) => {
     console.warn(`[Reranker] subprocess exited (code=${code} signal=${signal})`);
     _proc = null;
+    activeLaunch = null;
+    activeVersions = null;
     _rl   = null;
     _warmupPromise = null;
     // Reject any in-flight calls
@@ -242,6 +238,7 @@ function _warmup() {
   console.log('[Reranker] waiting for subprocess — model may download from HuggingFace on first run (up to 15 min)');
   _warmupPromise = _call('health', {}, WARMUP_TIMEOUT)
     .then(h => {
+      activeVersions = h;
       const loaded = Object.values(h?.models_loaded ?? {}).filter(Boolean).length;
       _restartAttempts = 0;
       console.log(`[Reranker] warm-up done — ${loaded} model(s) ready`);
@@ -257,6 +254,7 @@ function _warmup() {
  */
 export async function disableReranker() {
   setPref('reranker.enabled', '0');
+  invalidatePool();
   _stopRequested = true;
   clearTimeout(_restartTimer);
   _restartTimer = null;
@@ -264,6 +262,8 @@ export async function disableReranker() {
     try { await _call('shutdown', {}, 3_000); } catch { /* ignore */ }
     try { _proc.kill(); } catch { /* ignore */ }
     _proc = null;
+    activeLaunch = null;
+    activeVersions = null;
     _rl   = null;
   }
 }
@@ -280,6 +280,8 @@ export async function disableReranker() {
  */
 export async function rerank(candidates, contextOverrides = {}) {
   if (!candidates?.length || !isRerankerEnabled()) return null;
+  candidates = candidates.filter(canonicalSongId);
+  if (!candidates.length) return [];
 
   // Fetch real lyrics for all candidates in parallel (5 s timeout each).
   // Better lyrics → richer BGE embeddings → more accurate reranking.
@@ -293,7 +295,7 @@ export async function rerank(candidates, contextOverrides = {}) {
     title:  t.title,
     artist: t.artist ?? '',
     source: t.source ?? 'any',
-    lyrics: lyricsList[i] ?? `${t.title} ${t.artist ?? ''}`,
+    lyrics: lyricsList[i] ?? null,
   }));
 
   // ── Subprocess path (preferred) ─────────────────────────────────────────────
@@ -335,12 +337,12 @@ async function _rerankHttp(songs, context, candidates) {
 }
 
 function _mapBack(ranked, candidates) {
-  if (!ranked?.length) return null;
+  if (!Array.isArray(ranked)) return null;
   const bySong = new Map(candidates.map(t => [songKey(t), t]));
   const idMap = new Map(candidates.map(t => [canonicalSongId(t), t]));
   return ranked.map(r => {
-    const orig = (r.title ? bySong.get(songKey(r)) : idMap.get(r.id)) ?? { title: r.title, artist: r.artist, source: 'any' };
-    return { ...orig, reranker_score: r.reranker_score, attention_weights: r.attention_weights };
+    const orig = idMap.get(r.id) ?? (r.title ? bySong.get(songKey(r)) : null) ?? { title: r.title, artist: r.artist, source: 'any' };
+    return { ...orig, reranker_score: r.reranker_score, attention_weights: r.attention_weights, breakdown: r.breakdown, score: r.score, reason: r.reason };
   });
 }
 
@@ -354,6 +356,7 @@ async function _buildContext(overrides = {}) {
     mood:      overrides.mood      ?? null,
     energy:    overrides.energy ?? profile.energy,
     has_event: overrides.has_event ?? false,
+    session_seeds: overrides.session_seeds ?? [],
   };
 }
 
@@ -400,6 +403,8 @@ export async function seedPlaylist(url, { limit = 200, downloadAudio = true } = 
  * @returns {Promise<{ ok, fail, total, fetched, skipped }>}
  */
 export async function seedLibrary(tracks, { limit = 200 } = {}) {
+  tracks = tracks.filter(canonicalSongId);
+  if (!tracks.length) return {ok:0, fail:0, total:0, fetched:0, skipped:0};
   return _call('seed_library', { tracks, limit }, 30 * 60_000);
 }
 
@@ -416,8 +421,9 @@ export async function seedLibrary(tracks, { limit = 200 } = {}) {
 export async function findSimilar(track, limit = 20) {
   if (!isRerankerEnabled() || !isSubprocessRunning()) return null;
   const song_id = canonicalSongId(track);
+  if (!song_id) return null;
   try {
-    const result = await _call('find_similar', { song_id, limit }, 10_000);
+    const result = await _call('find_similar', { song_id, title: track.title, artist: track.artist, limit }, 10_000);
     return result?.songs ?? null;
   } catch (err) {
     console.warn('[Reranker] findSimilar failed:', err.message);
@@ -448,31 +454,104 @@ export async function recommend(limit = 10) {
  * Return the last personalized reranker recommendations synchronously so the
  * latency-sensitive DJ prompt never waits for model inference.
  */
-export function getCachedPreferenceReference(limit = 8) {
-  if (!isRerankerEnabled()) return [];
-  return _preferenceReference.slice(0, limit);
+export const REFERENCE_SIZE = 32;
+const MAX_POOL_AGE_MS = 30 * 60_000;
+const POOL_TIMEOUT_MS = 3800;
+
+function validPool() {
+  return isRerankerEnabled() && poolCache && activeVersions &&
+    !activeVersions.last_error && !activeVersions.profile_dirty &&
+    poolCache.profile_version === activeVersions.profile_version &&
+    poolCache.scorer_version === activeVersions.scorer_version &&
+    Date.now() - poolCache.cached_at < MAX_POOL_AGE_MS;
 }
 
-export const REFERENCE_SIZE = 32;
+export function getCachedRankedPool() {
+  return validPool() ? poolCache : null;
+}
 
-export function refreshPreferenceReference(limit = REFERENCE_SIZE) {
-  if (!isRerankerEnabled() || !isSubprocessRunning()) return Promise.resolve([]);
-  if (_preferenceRefreshInFlight) return _preferenceRefreshInFlight;
-  _preferenceRefreshInFlight = recommend(limit)
-    .then(songs => {
-      if (songs?.length) {
-        _preferenceReference = songs;
-        setPref('reranker.preference_reference', JSON.stringify(songs));
-        console.log(`[Reranker] preference reference refreshed — ${songs.length} tracks cached`);
-      }
-      return _preferenceReference;
-    })
-    .catch(err => {
-      console.warn('[Reranker] preference reference refresh failed:', err.message);
-      return _preferenceReference;
-    })
-    .finally(() => { _preferenceRefreshInFlight = null; });
-  return _preferenceRefreshInFlight;
+export function getCachedPreferenceReference(limit = REFERENCE_SIZE) {
+  return getCachedRankedPool()?.songs.slice(0, limit) ?? [];
+}
+
+function invalidatePool() {
+  activeVersions = null;
+  poolCache = null;
+  cacheGeneration++;
+  setPref('reranker.ranked_pool', 'null');
+}
+
+async function poolRpc(method, params, timeout) {
+  if (isSubprocessRunning()) return _call(method, params, timeout);
+  const response = await fetch(`${RERANKER_URL}/api/${method}`, {
+    method: method === 'health' ? 'GET' : 'POST',
+    ...(method === 'health' ? {} : { headers: {'Content-Type':'application/json'}, body:JSON.stringify(params) }),
+    signal: AbortSignal.timeout(timeout),
+  });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return response.json();
+}
+
+function refreshPool(nominations = []) {
+  if (poolRefresh) {
+    if (poolRefreshGeneration === cacheGeneration) return poolRefresh;
+    return poolRefresh.catch(() => {}).then(() => refreshPool(nominations));
+  }
+  const generation = cacheGeneration;
+  poolRefreshGeneration = generation;
+  poolRefresh = (async () => {
+    const inputs = getPoolInputs();
+    const context = {
+      recent_keys: inputs.recent.map(canonicalSongId).filter(Boolean),
+      heard_keys: inputs.heard.map(canonicalSongId).filter(Boolean),
+    };
+    const result = await poolRpc('build_pool', {
+      limit: 300, exclude_keys: inputs.exclusions.map(canonicalSongId).filter(Boolean),
+      suggested: [...nominations, ...inputs.suggested].map(({title, artist}) => ({title, artist})),
+      context,
+    }, POOL_TIMEOUT_MS);
+    if (!Array.isArray(result?.songs)) throw new Error('Invalid pool response');
+    if (generation !== cacheGeneration) throw new Error('Profile changed during pool refresh');
+    activeVersions = result;
+    poolCache = { ...result, cached_at: Date.now() };
+    setPref('reranker.ranked_pool', JSON.stringify(poolCache));
+    return poolCache;
+  })().finally(() => { poolRefresh = null; });
+  return poolRefresh;
+}
+
+export async function getPlaybackPool(nominations = []) {
+  if (!isRerankerEnabled()) return { poolResult: null, cacheStatus: 'bypass', unavailableReason: 'reranker_disabled' };
+  let timer;
+  try {
+    return await Promise.race([
+      (async () => {
+        const generation = cacheGeneration;
+        const health = await poolRpc('health', {}, POOL_TIMEOUT_MS);
+        if (generation !== cacheGeneration) throw new Error('Profile changed during health check');
+        activeVersions = health;
+        if (health.status === 'degraded') throw new Error('Reranker profile degraded');
+        if (validPool()) return { poolResult: poolCache, cacheStatus: 'hit' };
+        const poolResult = await refreshPool(nominations);
+        return { poolResult, cacheStatus: 'refreshed' };
+      })(),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('pool_timeout')), POOL_TIMEOUT_MS); }),
+    ]);
+  } catch (err) {
+    activeVersions = null;
+    return { poolResult: null, cacheStatus: 'miss', unavailableReason: /timeout/i.test(err.message) ? 'pool_timeout' : 'pool_unavailable' };
+  } finally { clearTimeout(timer); }
+}
+
+export async function refreshPreferenceReference(limit = REFERENCE_SIZE) {
+  if (!isRerankerEnabled()) return [];
+  try { return (await refreshPool()).songs.slice(0, limit); }
+  catch { return []; }
+}
+
+export function getLaunchIdentity() {
+  return { launch_kind: activeLaunch?.kind ?? null,
+    source_path: activeLaunch ? (activeLaunch.kind === 'script' ? activeLaunch.args[0] : activeLaunch.command) : null };
 }
 
 // ─── Feedback (fire-and-forget) ───────────────────────────────────────────────
@@ -487,22 +566,59 @@ export async function getSeedProgress() {
 /**
  * Record a user preference event for a song.
  * @param {{ title: string, artist?: string }} track
- * @param {'like'|'skip'|'replay'} event
+ * @param {'like'|'dislike'|'skip'|'complete'|'replay'|'not_now'} event
  * @param {object|null} context
  */
-export function sendFeedback(track, event, context = null) {
-  if (!isRerankerEnabled()) return;
+export function sendFeedback(track, event, context = null, occurrence_id = null) {
+  if (!isRerankerEnabled()) return Promise.resolve(false);
   const song_id = canonicalSongId(track);
+  if (!song_id) return Promise.resolve(false);
+  context = { ...context, title: track.title, artist: track.artist };
+  invalidatePool();
   if (isSubprocessRunning()) {
-    _call('feedback', { song_id, event, context }, 3_000)
-      .then(() => refreshPreferenceReference().catch(() => {}))
-      .catch(() => {});
-    return;
+    return _call('feedback', { song_id, event, context, occurrence_id }, RERANK_TIMEOUT)
+      .then(() => {
+        refreshPreferenceReference().catch(() => {});
+        return true;
+      })
+      .catch(err => { console.warn("[Reranker] Feedback failed:", err.message); return false; });
   }
-  fetch(`${RERANKER_URL}/api/feedback`, {
+  return fetch(`${RERANKER_URL}/api/feedback`, {
     method:  'POST',
     headers: { 'Content-Type': 'application/json' },
-    body:    JSON.stringify({ song_id, event, context }),
-    signal:  AbortSignal.timeout(3_000),
-  }).catch(() => {});
+    body:    JSON.stringify({ song_id, event, context, occurrence_id }),
+    signal:  AbortSignal.timeout(RERANK_TIMEOUT),
+  }).then(res => { if (!res.ok) throw new Error(`HTTP ${res.status}`); refreshPreferenceReference().catch(() => {}); return true; })
+    .catch(err => { console.warn("[Reranker] Feedback failed:", err.message); return false; });
+}
+
+export async function calibrateTaste(positives, negatives) {
+  if (!isRerankerEnabled()) return null;
+  invalidatePool();
+  if (isSubprocessRunning()) {
+    const result = await _call('calibrate_taste', { positives, negatives }, RERANK_TIMEOUT);
+    refreshPreferenceReference().catch(() => {});
+    return result;
+  }
+  const response = await fetch(`${RERANKER_URL}/api/calibrate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ positives, negatives }),
+    signal: AbortSignal.timeout(RERANK_TIMEOUT),
+  });
+  if (!response.ok) throw new Error(`Calibration failed: HTTP ${response.status}`);
+  const result = await response.json();
+  refreshPreferenceReference().catch(() => {});
+  return result;
+}
+
+export async function getEvaluationPool({heard,excluded}) {
+  if (!isRerankerEnabled()) return null;
+  return poolRpc('build_pool', {limit:300,exclude_keys:excluded,
+    context:{heard_keys:heard}}, 30000);
+}
+
+export async function traceRecording(title, artist) {
+  if (!isRerankerEnabled()) return null;
+  return poolRpc('trace', {title,artist}, 10000);
 }
