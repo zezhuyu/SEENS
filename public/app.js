@@ -122,6 +122,7 @@ document.getElementById('start-btn').addEventListener('click', async () => {
   btn.textContent = 'Tuning in...';
   btn.disabled = true;
 
+  player.mix.unlock();
   // Unlock browser autoplay + allow the player to respond to WS messages
   player.waitingForInteraction = false;
   player.started = true;

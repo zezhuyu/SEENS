@@ -11,6 +11,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { spawn } from 'child_process';
+import { masterVoice } from '../music/loudness.js';
 import { getPref } from './state.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -18,6 +19,8 @@ const CACHE_DIR = process.env.SEENS_DATA_DIR
   ? path.join(process.env.SEENS_DATA_DIR, 'tts-cache')
   : path.join(__dirname, '../tts-cache');
 fs.mkdirSync(CACHE_DIR, { recursive: true });
+
+const pending = new Map();
 
 // Returns { url: '/tts/hash.mp3' }
 export async function synthesize(text) {
@@ -28,16 +31,24 @@ export async function synthesize(text) {
   const hash = createHash('sha256').update(cacheKey).digest('hex').slice(0, 16);
   const mp3Path = path.join(CACHE_DIR, `${hash}.mp3`);
 
-  if (fs.existsSync(mp3Path)) return { url: `/tts/${hash}.mp3` };
-
-  switch (provider) {
-    case 'openai':   await synthesizeOpenAI(text, mp3Path, voicePref);   break;
-    case 'say':      await synthesizeSay(text, mp3Path, voicePref);      break;
-    case 'elevenlabs':
-    default:         await synthesizeElevenLabs(text, mp3Path, voicePref); break;
-  }
-
-  return { url: `/tts/${hash}.mp3` };
+  const master = path.join(CACHE_DIR, `${hash}-mix1.mp3`);
+  if (fs.existsSync(master)) return { url: `/tts/${hash}-mix1.mp3` };
+  if (pending.has(hash)) return pending.get(hash);
+  const job = (async () => {
+    if (!fs.existsSync(mp3Path)) {
+      const render = provider === 'openai' ? synthesizeOpenAI : provider === 'say' ? synthesizeSay : synthesizeElevenLabs;
+      await render(text, mp3Path, voicePref);
+    }
+    try {
+      await masterVoice(mp3Path,master);
+      return { url: `/tts/${hash}-mix1.mp3` };
+    } catch (err) {
+      console.warn('[TTS] Using original voice, mastering failed:',err.code ?? 'error');
+      return { url: `/tts/${hash}.mp3` };
+    }
+  })().finally(()=>pending.delete(hash));
+  pending.set(hash,job);
+  return job;
 }
 
 // ─── ElevenLabs ───────────────────────────────────────────────────────────────

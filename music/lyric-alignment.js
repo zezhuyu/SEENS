@@ -166,3 +166,25 @@ export function withRecognizedWords(lines, segments) {
     return {...line, words};
   });
 }
+
+// The local draft and its word timestamps come from the same recognition pass.
+// Match exact text spans, including languages that do not separate words with spaces.
+export function draftLyrics(segments) {
+  return segments.filter(s => s.text?.trim() && Number.isFinite(s.time) && s.time >= 0)
+    .map(segment => {
+      const text = segment.text.trim();
+      let cursor = 0;
+      const words = [];
+      for (const word of segment.words ?? []) {
+        const token = word.text?.trim();
+        if (!token || !Number.isFinite(word.time) || !Number.isFinite(word.end) ||
+            word.time < 0 || word.end <= word.time || word.end - word.time > 5 ||
+            word.time < (words.at(-1)?.end ?? 0)) continue;
+        const from = text.indexOf(token,cursor);
+        if (from < 0) continue;
+        cursor = from + token.length;
+        words.push({from,to:cursor,start:word.time,end:word.end});
+      }
+      return {time:segment.time,text,...(words.length ? {words} : {})};
+    }).sort((a,b)=>a.time-b.time);
+}

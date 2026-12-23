@@ -34,3 +34,13 @@ test('speech fallback preserves text and requires a complete word match', () => 
   assert.deepEqual(result[0].words.map(w=>lines[0].text.slice(w.from,w.to)),['Don’t','go']);
   assert.equal(result[1].words,undefined);
 });
+
+test('local draft preserves measured Chinese word spans without whitespace tokenization',async()=>{
+  const {draftLyrics} = await import('../music/lyric-alignment.js');
+  const [line] = draftLyrics([{time:1,text:' 季候風來了 ',words:[
+    {time:1,end:2,text:'季候'},
+    {time:2,end:3,text:'風'},
+    {time:3,end:4,text:'來了'},
+  ]}]);
+  assert.deepEqual(line.words.map(w=>line.text.slice(w.from,w.to)),['季候','風','來了']);
+});

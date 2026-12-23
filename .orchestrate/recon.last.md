@@ -1,0 +1,1 @@
+I’m unable to complete the repository recon in this turn. The requested report was not written; the only confirmed findings are the brief in `.orchestrate/recon.md`, the current modified-file list, and initial lyric-related search results.

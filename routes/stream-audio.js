@@ -9,15 +9,21 @@
 import express from 'express';
 import { createLyricLookup } from '../music/live-lyrics.js';
 import { transcribeTrack } from '../music/lyric-audio.js';
+import { checkUpcoming } from '../music/queue-check.js';
+import { prefetchUpcomingLyrics } from '../music/lyric-prefetch.js';
+import { alignWithSkill, transcribeWithSkill } from '../music/skill-align.js';
+import { draftLyrics } from '../music/lyric-alignment.js';
 import { DATA_DIR, YTDLP } from '../src/paths.js';
 import { createAlternateLookup } from '../music/alternate-audio.js';
-import db, { getRecentPlays } from '../src/state.js';
+import db, { getRecentPlays, peekNext, removeQueueItem } from '../src/state.js';
+import { musicGain } from '../music/loudness.js';
 import { createAudioCache } from '../music/audio-cache.js';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { Readable } from 'stream';
 import { pipeline } from 'stream/promises';
 import fs from 'fs';
+import crypto from 'crypto';
 import path from 'path';
 
 const router = express.Router();
@@ -26,7 +32,32 @@ async function hearRecording(id, lines = null) {
   await audioCache.enqueue(id);
   return transcribeTrack(id,lines);
 }
-const lookupLyrics = createLyricLookup(hearRecording,undefined,undefined,hearRecording);
+// Local music-lyrics-timeline skill: last-resort word-level alignment of known lyrics.
+const skillAligner = {
+  align: async args => { await audioCache.enqueue(args.id); return alignWithSkill(args); },
+};
+// Successful word-synced results are kept on disk so replays and restarts are instant.
+const LYRICS_CACHE_VERSION = 1;
+const lyricsCacheDir = path.resolve(DATA_DIR, 'lyrics-cache');
+const lyricsStore = {
+  file: token => path.join(lyricsCacheDir, crypto.createHash('sha1').update(token).digest('hex') + '.json'),
+  read(token) {
+    try {
+      const saved = JSON.parse(fs.readFileSync(this.file(token), 'utf8'));
+      return saved.version === LYRICS_CACHE_VERSION && saved.token === token ? saved.data : null;
+    } catch { return null; }
+  },
+  write(token, data) {
+    try {
+      fs.mkdirSync(lyricsCacheDir, { recursive: true });
+      fs.writeFileSync(this.file(token), JSON.stringify({ version: LYRICS_CACHE_VERSION, token, data }));
+    } catch { /* cache is best effort */ }
+  },
+};
+const lookupLyrics = createLyricLookup(hearRecording,undefined,undefined,hearRecording,skillAligner,lyricsStore);
+
+const prefetchTimer = setInterval(() => { try { prefetchUpcomingLyrics(lookupLyrics, () => peekNext(2), prefetchDraft); } catch { /* retry next tick */ } }, 20000);
+prefetchTimer.unref?.();
 
 // Retry the same selection without consuming another row or logging another play.
 const findAlternate = createAlternateLookup(audioCache);
@@ -48,6 +79,42 @@ export async function prepareQueuedAudio(row) {
     .run(id, '/api/stream/'+id, row.id, row.video_id).changes === 1;
 }
 
+// Can this queued song's audio actually be fetched? Repair with another recording if not.
+async function verifyQueuedRow(row) {
+  if (row.source === 'plugin' || row.source?.startsWith('connector:')) return true;
+  if (row.preview_url && !row.video_id) return true;
+  if (row.video_id) {
+    try {
+      await audioCache.enqueue(row.video_id);
+      if (await audioCache.lookup(row.video_id)) return true;
+    } catch { /* look for another recording */ }
+  }
+  const id = await findAlternate({
+    title: row.resolved_title ?? row.title, artist: row.resolved_artist ?? row.artist ?? '',
+    videoId: row.video_id, durationMs: row.duration_ms,
+  }).catch(() => null);
+  if (!id) return false;
+  return db.prepare('UPDATE queue SET video_id = ?, stream_url = ? WHERE id = ? AND video_id IS ?')
+    .run(id, '/api/stream/' + id, row.id, row.video_id).changes === 1;
+}
+const queueState = { ok: new Set(), failed: new Map() };
+let checkingQueue = false;
+const queueCheckTimer = setInterval(async () => {
+  if (checkingQueue) return;
+  checkingQueue = true;
+  try {
+    const result = await checkUpcoming({
+      rows: peekNext(4), verify: verifyQueuedRow, state: queueState,
+      remove: row => {
+        if (removeQueueItem(row.id, row.video_id ?? null))
+          console.warn(`[Queue] Removed unplayable "${row.resolved_title ?? row.title}" — audio could not be fetched`);
+      },
+    });
+    if (result.removed) console.log(`[Queue] Removed ${result.removed} unplayable song(s) from the playlist`);
+  } catch { /* retry next tick */ } finally { checkingQueue = false; }
+}, 12000);
+queueCheckTimer.unref?.();
+
 router.post('/alternative', async (req,res) => {
   const {title,artist,videoId,durationMs} = req.body ?? {};
   if (!title || !artist || (videoId && !/^[\w-]{11}$/.test(videoId)) ||
@@ -67,18 +134,45 @@ router.get('/lyrics/lookup', (req, res) => {
   res.set('Cache-Control', 'no-store').json(lookupLyrics(id, title, artist, Number(duration)));
 });
 
+// Reuse successful drafts during repeated listening sessions.
+const lyricDrafts = new Map();
+const drafting = new Map();   // id -> in-flight draft
+const draftTried = new Set(); // upcoming songs are drafted at most once
+async function buildDraft(id) {
+  if (lyricDrafts.has(id)) return lyricDrafts.get(id);
+  if (drafting.has(id)) return drafting.get(id);
+  const job = (async () => {
+    // Prefer the skill's transcript + forced alignment; fall back to the local Whisper draft.
+    let timed = await transcribeWithSkill({id}).catch(()=>[]);
+    if (timed.length < 3) timed = draftLyrics(await transcribeTrack(id));
+    if (timed.length) {
+      if (lyricDrafts.size >= 64) lyricDrafts.delete(lyricDrafts.keys().next().value);
+      lyricDrafts.set(id,timed);
+    }
+    return timed;
+  })().finally(() => drafting.delete(id));
+  drafting.set(id,job);
+  return job;
+}
 // Only transcribe cached recordings or videos already resolved for streaming.
 router.post('/lyrics/transcribe/:id', async (req,res) => {
   const {id} = req.params;
+  if (lyricDrafts.has(id)) return res.set('Cache-Control','no-store').json({lines:lyricDrafts.get(id)});
   if (!await audioCache.lookup(id)) {
     if (!urlCache.has(id)) return res.sendStatus(404);
     try { await audioCache.enqueue(id); } catch { return res.sendStatus(503); }
   }
-  const segments = await transcribeTrack(id);
-  const lines = segments.filter(s=>s.text?.trim() && Number.isFinite(s.time) && s.time >= 0)
-    .map(({time,text})=>({time,text})).sort((a,b)=>a.time-b.time);
-  res.set('Cache-Control','no-store').json({ lines });
+  res.set('Cache-Control','no-store').json({ lines: await buildDraft(id) });
 });
+
+// Prepare the draft for an upcoming song that has no usable lyrics.
+function prefetchDraft(id) {
+  if (draftTried.has(id) || drafting.size) return false;
+  if (draftTried.size >= 256) draftTried.clear();
+  draftTried.add(id);
+  audioCache.enqueue(id).then(() => buildDraft(id)).catch(()=>{});
+  return true;
+}
 
 const execFileAsync = promisify(execFile);
 
@@ -223,6 +317,13 @@ router.get('/proxy', async (req, res) => {
   } catch {
     // client disconnect — normal
   }
+});
+
+// Playback does not wait for analysis. Only measure a local, complete file.
+router.get('/level/:id', async (req,res) => {
+  const file = await audioCache.playbackFile(req.params.id);
+  const gain = file && await musicGain(file).catch(()=>null);
+  res.json({gain});
 });
 
 // GET /api/stream/:videoId — redirect browser to CDN URL

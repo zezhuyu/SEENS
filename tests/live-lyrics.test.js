@@ -101,3 +101,51 @@ test('missing artist can only use a known upload, never a title guess', async ()
   assert.equal(read().source,'YouTube');
   assert.equal(read().text,'0123456789a');
 });
+
+test('unaligned lyrics fall back to the local skill and become word-synced', async () => {
+  const words = [{from:0,to:3,start:1,end:1.4}];
+  const skillLines = [1,2,3].map(n=>({time:n,text:'one two',words}));
+  let args;
+  const get = createLyricLookup(async()=>[],async()=>rows,undefined,async()=>[],{align:async a=>{args=a;return skillLines}});
+  get('abcdefghijk','Daylight','The Test',20);
+  await tick(); await tick();
+  const data = get('abcdefghijk','Daylight','The Test',20);
+  assert.equal(data.status,'synced');
+  assert.match(data.source,/aligned locally/);
+  assert.equal(data.lines[0].words.length,1);
+  assert.ok(!/\[\d/.test(args.text) && args.text.includes('oak trees'));
+});
+
+test('a failed local alignment is flagged so the client can auto-start transcription', async () => {
+  const get = createLyricLookup(async()=>[],async()=>rows,undefined,async()=>[],{align:async()=>[]});
+  get('abcdefghijk','Daylight','The Test',20);
+  await tick(); await tick();
+  const data = get('abcdefghijk','Daylight','The Test',20);
+  assert.equal(data.status,'plain');
+  assert.equal(data.alignFailed,true);
+});
+
+test('synced results persist to the store and later lookups need no search or alignment', async () => {
+  const saved = new Map();
+  const store = {read:t=>saved.get(t)??null,write:(t,d)=>saved.set(t,d)};
+  const lines = [1,2,3].map(n=>({time:n,text:'la',words:[{from:0,to:2,start:n,end:n+.4}]}));
+  const first = createLyricLookup(async()=>[],async()=>rows,undefined,async()=>[],{align:async()=>lines},store);
+  first('abcdefghijk','Daylight','The Test',20);
+  await tick(); await tick();
+  assert.equal(first('abcdefghijk','Daylight','The Test',20).status,'synced');
+  assert.equal(saved.size,1);
+  let searched = 0;
+  const second = createLyricLookup(async()=>[],async()=>{searched++;return rows},undefined,null,null,store);
+  // duration differences must not change the cache key for a known recording id
+  assert.equal(second('abcdefghijk','Daylight','The Test',23).status,'synced');
+  assert.equal(searched,0);
+});
+
+test('lookup.busy reports lookups still searching so prefetch can wait', async () => {
+  const get = createLyricLookup(async()=>[],async()=>rows);
+  assert.equal(get.busy(),0);
+  get('abcdefghijk','Daylight','The Test',20);
+  assert.equal(get.busy(),1);
+  await tick(); await tick();
+  assert.equal(get.busy(),0);
+});

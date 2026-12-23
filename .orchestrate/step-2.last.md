@@ -1,0 +1,1 @@
+I only partially completed Step 2. I added the optional skill alignment fallback in [music/live-lyrics.js](/Volumes/sambigdisk1/code/SEENS/seens-radio/music/live-lyrics.js), but did not finish the route, widget, tests, or verification. The task is unfinished.

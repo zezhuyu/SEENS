@@ -1,0 +1,4 @@
+APPROVE (controller takeover: Luna attempt 1 incomplete, attempt 2 no-op).
+Checked: read music/skill-align.js; real runs of align.py and transcribe.py on cached 7ysFgElQtjI.m4a; real alignWithSkill (2 lines, per-word times) and transcribeWithSkill (18 lines, 37s with base model); tests/skill-align.test.js 4 pass; full suite earlier 96 pass.
+Findings: skill writes files (out/lyrics_word_timeline.json: lines[{text,start,end,words[{text,start,end,confidence}]}], unresolved words have null start) - not stdout. large-v3 on CPU exceeds the 5 min limit, so default ASR model is `base` (only offline-cached usable one besides large-v3/tiny; override SEENS_SKILL_ASR_MODEL).
+Direction: OK. API: alignWithSkill({id,audioPath?,text|lines,language?}), transcribeWithSkill({id,audioPath?,language?}) -> lines [{time,text,words?}], [] on failure.

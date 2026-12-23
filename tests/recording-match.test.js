@@ -43,3 +43,25 @@ test('match bilingual soundtrack credits and duration-checked lyric uploads with
     row('齐秦&莫文蔚 Chyi Chin###Karen Mok [可惜了 Remix]','Music',269)],
     {title:'可惜了 (电影《大约在冬季》主题片尾曲)',artist:'Chyi Chin, Karen Mok',durationMs:267000}),['00000000000']);
 });
+
+test('Faye Wong matches verified Chinese and bilingual credits while rejecting samples and live edits', () => {
+  assert.deepEqual(rank([
+    row('王菲 - 季候風','王菲',277),
+    row('王菲 Faye Wong - 季候風 (Official Music Video)','FayeWongVEVO',285),
+    row('The Weeknd - Hong Kong (feat. 王菲季候風)','The Weeknd',277),
+    row('王菲 - 季候風 (Live)','王菲',277),
+  ],{title:'季候風',artist:'Faye Wong',durationMs:277000}),['00000000000','11111111111']);
+});
+
+test('Zhou Shen soundtrack annotation matches official upload and rejects live or cover recordings', () => {
+  const track = {title:'借过一下 (《庆余年第二季》影视剧片尾曲)',artist:'Zhou Shen',durationMs:294000};
+  const rows = [
+    {id:'RTXUDa2f48w',title:'借过一下',channel:'ZhouShen Official',duration:294},
+    {id:'is0JLinxFPA',title:'周深《借过一下》（《庆余年 第二季》片尾曲）官方动态歌词版MV',channel:'Other',duration:294},
+    {id:'s4dZInz_2WA',title:'周深 | 借過一下 (電視劇《慶余年第二季 Joy of Life》片尾曲) Official Lyrics Video',channel:'Other',duration:294},
+    {id:'XkLE9Pkm2-c',title:'周深 借过一下 Live',channel:'Other',duration:294},
+    {id:'AbCdEfGh123',title:'周深 借过一下 Cover',channel:'Other',duration:294},
+  ];
+  assert.deepEqual(recordingIds(rows,track),['RTXUDa2f48w']);
+  assert.deepEqual(recordingIds(rows.map(r=>({...r,duration:310})),track),[]);
+});

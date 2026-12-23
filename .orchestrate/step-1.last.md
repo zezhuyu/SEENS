@@ -1,0 +1,5 @@
+Implemented Step 1 by adding [music/skill-align.js](/Volumes/sambigdisk1/code/SEENS/seens-radio/music/skill-align.js). It exports `alignWithSkill`, `transcribeWithSkill`, and a JSON converter. The runner uses `execFile`, a temporary directory that is removed afterward, a five-minute timeout with `SIGKILL`, offline Hugging Face settings, and a serialized queue.
+
+**Still unfinished:** I did not add or run tests, inspect the installed skill’s actual JSON schema, or run the required alignment against cached audio. The module assumes output has either a `lines` array or is itself an array, with line `time`/`start` and word `text`, `start`/`end` fields (or already supplied character offsets). The plan explicitly requires inspecting a real run first, so that schema and integration remain unverified. I also did not check the full suite, lint, or type checker.
+
+**Files changed:** `music/skill-align.js` only. Existing uncommitted files were left untouched.

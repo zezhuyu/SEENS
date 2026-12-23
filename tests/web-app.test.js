@@ -78,3 +78,72 @@ test('Play retries a missing recording, replays an ended one and never dequeues'
   await resume({title:'New song without audio'});
   assert.deepEqual(calls,['retry','play','retry']);
 });
+
+test('Tune In primes both players synchronously and silent playback cannot advance the queue', () => {
+  const html = read('widget.html').toString();
+  const setup = html.slice(html.indexOf('const silentSrc ='), html.indexOf('const homeScreen ='));
+  const calls = [];
+  const deck = () => ({ src: '', play() { calls.push(this); return Promise.resolve(); } });
+  const music = deck(), voice = deck();
+  runInNewContext(setup + '\nprimePlayback(music, voice)', { music, voice });
+  assert.deepEqual(calls, [music, voice]);
+  const wav = Buffer.from(music.src.split(',')[1], 'base64');
+  assert.equal(wav.readUInt32LE(40), wav.length - 44);
+  assert.ok(wav.length > 44 && wav.subarray(44).every(byte => byte === 0));
+  assert.match(html, /primePlayback\(audioRef.current, ttsRef.current\);\s*startRadio\(\)/);
+  assert.match(html, /const onEnded\s*= \(\) => \{\s*if \(audio.src === silentSrc\) return;/);
+});
+
+test('word highlighting fills unmatched text and earlier words and resets on seek', () => {
+  const html = read('widget.html').toString();
+  const start = html.indexOf('const currentWord = line.words.findLastIndex');
+  const end = html.indexOf('\n      }', start);
+  const paint = html.slice(start, end);
+  const line = {words:[{start:1,end:2},{start:3,end:4},{start:5,end:6}]};
+  const marks = Array.from({length:4}, () => new Map());
+  const fill = {children:marks.map(values => ({style:{
+    setProperty:(key,value)=>values.set(key,value),
+    getPropertyValue:key=>values.get(key),
+  }}))};
+  const render = time => runInNewContext(paint, {line,fill,time});
+  render(3.5);
+  assert.equal(marks[0].get('--sung'),'100.00%');
+  assert.equal(marks[1].get('--sung'),'50.00%');
+  assert.equal(marks[1].get('--gap'),'100%');
+  assert.equal(marks[2].get('--gap'),'0%');
+  render(7);
+  assert.equal(marks[3].get('--sung'),'100%');
+  render(1.5);
+  assert.equal(marks[1].get('--sung'),'0.00%');
+  assert.equal(marks[1].get('--gap'),'0%');
+});
+
+test('automatic lyric drafts default on, wait for a failed lookup and attempt only once per track', () => {
+  const html = read('widget.html').toString();
+  assert.match(html, /useState\(\(\)=>localStorage.getItem\('autoTranscribeLyrics'\)!=='0'\)/);
+  assert.match(html, /localStorage.setItem\('autoTranscribeLyrics',e.target.checked\?'1':'0'\)/);
+  const effect = html.match(/if \(autoTranscribe && id && !draftStatus && \(\['missing','error'\].includes\(data.status\) \|\| \(data.status==='plain' && data.alignFailed\)\)\) transcribe\(\);/)[0];
+  let calls = 0;
+  const invoke = (status, draftStatus = '', autoTranscribe = true, id = 'abcdefghijk', alignFailed = false) =>
+    runInNewContext(effect,{data:{status,alignFailed},draftStatus,autoTranscribe,id,transcribe:()=>calls++});
+  for (const status of ['searching','aligning','plain','synced']) invoke(status);
+  invoke('missing','',false);
+  invoke('missing','',true,'');
+  invoke('missing','working');
+  invoke('missing','failed');
+  assert.equal(calls,0);
+  invoke('missing');
+  invoke('error');
+  assert.equal(calls,2);
+  invoke('plain','',true,'abcdefghijk',true);
+  assert.equal(calls,3);
+  invoke('plain','working',true,'abcdefghijk',true);
+  assert.equal(calls,3);
+});
+
+test('clock lyric layout targets direct children and preserves inline timed words', () => {
+  const css = read('styles/mobile-radio.css').toString();
+  assert.match(css, /\.clock-playing > span\s*\{[^}]*white-space:nowrap/);
+  assert.match(css, /\.clock-playing > span:first-child\s*\{[^}]*-webkit-line-clamp:2/);
+  assert.doesNotMatch(css, /\.clock-playing span\s*\{/);
+});

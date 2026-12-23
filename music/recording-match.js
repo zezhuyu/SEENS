@@ -9,13 +9,23 @@ const key = text => (text || '').normalize('NFKD').toLowerCase()
 export const sameCredit = (a,b) => !!key(a) && key(a) === key(b);
 const decoration = /(?<![\p{L}\p{N}])(?:\s*[-|–—]?\s*[(\[]?(?:(?:official\s+)?(?:audio|music video|video|lyrics?(?: video)?|visuali[sz]er)|hd|hq|4k|flac)[)\]]?\s*)$/iu;
 
+// Editions that are different recordings or performances, never a substitute.
+const OTHER_EDITION = /\b(?:live|cover|remix|instrumental|karaoke|reaction|tutorial|nightcore|sped|slowed|piano|concert|tv)\b|翻唱|现场|現場|纯享|純享|伴奏|混音|钢琴|鋼琴|教学|教學|演唱会|演唱會|舞台|串烧|串燒|reverb|8d/i;
+
 export function recordingIds(rows, song, topicAliases = []) {
   const artist = key(song.artist);
   const title = key(song.title);
   if (!artist || !title) return [];
   const artists = new Set([artist, key(song.artist.split(', ')[0])]);
+  // Spotify and YouTube sometimes credit the same artist in different scripts.
+  // Keep this explicit alias tied to verified artist/channel names.
+  const bilingualCredits = new Map([
+    ['fayewong',['王菲','王菲Faye Wong','Faye Wong 王菲']],
+    ['zhoushen',['周深','周深Zhou Shen','Zhou Shen 周深','ZhouShen Official']],
+  ]);
+  for (const credit of bilingualCredits.get(artist) ?? []) artists.add(key(credit));
   const expected = song.durationMs / 1000;
-  const filmTitle = song.title.replace(/\s*(?:[-–—]|[(（])\s*(?:电影|電影|电视剧|電視劇)《[^》]+》(?:主題|主题|片尾|插)[^）)]*[）)]?$/u,'');
+  const filmTitle = song.title.replace(/\s*(?:[-–—]\s*|[(（]\s*)(?:(?:电影|電影|电视剧|電視劇|影视剧|影視劇)\s*)?《[^》]+》(?:(?:电影|電影|电视剧|電視劇|影视剧|影視劇)\s*)?(?:主題|主题|片尾|插|曲)[^）)]*[）)]?$/u,'').trim();
   const ranked = [];
   for (const row of rows) {
     const id = row.videoId || row.id;
@@ -49,8 +59,9 @@ export function recordingIds(rows, song, topicAliases = []) {
     }
     const matches = () => {
       const candidate = key(name);
-      return (own && candidate === title) ||
-        [...artists].some(a => candidate === a+title || candidate === title+a);
+      const titles = new Set([title, key(filmTitle)]);
+      return [...titles].some(t => (own && candidate === t) ||
+        [...artists].some(a => candidate === a+t || candidate === t+a));
     };
     while (!matches()) {
       const shorter = name.replace(decoration,'').trim();
@@ -67,11 +78,44 @@ export function recordingIds(rows, song, topicAliases = []) {
   return [...new Set(ranked.sort((a,b)=>b.score-a.score).map(r=>r.id))];
 }
 
+
+// Second pass, only when the strict matcher finds nothing and the song's duration is known.
+// Chinese uploads rarely follow "artist - title": they carry lyric snippets, translations
+// and annotations. Accept an upload whose title names the song when its duration agrees and
+// either a credit appears in the title/channel or the duration is nearly exact. Other
+// editions (live, cover, instrumental, ...) are never substituted.
+export function looseRecordingIds(rows, song, topicAliases = []) {
+  const expected = song.durationMs / 1000;
+  if (!(expected > 0) || !key(song.artist)) return [];
+  const core = key(song.title.replace(/\s*[(（\[「【『].*$/u,'').split(/\s+[-–—]\s+/)[0]);
+  if (core.length < 2 || OTHER_EDITION.test(song.title)) return [];
+  const credits = [...song.artist.split(/[,，、&]/).map(key), key(song.artist), ...topicAliases].filter(Boolean);
+  const ranked = [];
+  for (const row of rows) {
+    const id = row.videoId || row.id;
+    const seconds = Number(row.seconds || row.duration);
+    if (!/^[\w-]{11}$/.test(id) || id === song.videoId || !row.title || !(seconds > 0)) continue;
+    if (OTHER_EDITION.test(row.title)) continue;
+    const text = key(row.title);
+    if (!text.includes(core)) continue;
+    const channel = row.channel || row.author?.name || '';
+    const topic = / - Topic$/i.test(channel);
+    const channelName = key(channel.replace(/(?: - Topic|VEVO)$/i,''));
+    const delta = Math.abs(expected - seconds);
+    const credited = credits.some(c => text.includes(c) || channelName.includes(c));
+    if (credited ? delta > Math.max(4, expected * .03) : core.length < 3 || delta > 2.5) continue;
+    ranked.push({id, score: (credited ? 0 : -30) + (topic ? 12 : 0) - delta});
+  }
+  return [...new Set(ranked.sort((a,b)=>b.score-a.score).map(r=>r.id))];
+}
+
 // Normalize the whole result set in one local operation. A romanized alias
 // is only evidence on a Topic channel, never in an uploader's video title.
 export async function matchUploads(rows, song) {
-  if (!rows.length || process.platform !== 'darwin' || !/\p{Script=Han}/u.test(song.title+song.artist))
-    return recordingIds(rows,song);
+  if (!rows.length || process.platform !== 'darwin' || !/\p{Script=Han}/u.test(song.title+song.artist)) {
+    const strict = recordingIds(rows,song);
+    return strict.length ? strict : looseRecordingIds(rows,song);
+  }
   const names = [song.title,song.artist,...rows.flatMap(r=>[r.title,r.channel || r.author?.name || ''])];
   const script = `ObjC.import("Foundation");
     function run(a) {
@@ -89,7 +133,9 @@ export async function matchUploads(rows, song) {
       aliases.push(key(romanized),key(given.join('')+family));
     }
     const normalized = rows.map((row,i)=>({...row,title:values[i*2],channel:values[i*2+1]}));
-    return recordingIds(normalized,{...song,title,artist},aliases);
+    const converted = {...song,title,artist};
+    const strict = recordingIds(normalized,converted,aliases);
+    return strict.length ? strict : looseRecordingIds(normalized,converted,aliases);
   } catch {
     return recordingIds(rows,song);
   }

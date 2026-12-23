@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { YTDLP } from '../src/paths.js';
+import { neteaseCandidates } from './lyric-providers.js';
 import { alignLyrics, performanceLines, withRecognizedWords } from './lyric-alignment.js';
 
 export function parseLrc(value) {
@@ -27,7 +28,7 @@ const titleOnly = title => title
 const baseTitle = title => title.replace(/\s*(?:[-–—] |[(\[])(?:(?:\d{4} )?(?:remaster(?:ed)?|acoustic|live|anniversary edition|radio edit|single version|deluxe edition)\b|.*(?:音乐企划|主題曲|主题曲)).*$/i,'').trim();
 const credits = artist => artist.split(/, | (?:feat\.?|ft\.?|&|x|with) |、/i).map(key);
 
-export async function candidates(title, artist, duration, request = fetch, convert = true) {
+export async function candidates(title, artist, duration, request = fetch, convert = true, extra = request === fetch ? neteaseCandidates : null) {
   const artistName = artist.replace(/ - Topic$/i,'').split(/, | feat\.? | ft\.? /i)[0].trim();
   if (!key(artistName)) return [];
   const cleaned = titleOnly(title);
@@ -63,12 +64,12 @@ export async function candidates(title, artist, duration, request = fetch, conve
     if (converted && converted.stdout.trim() !== input) {
       const [t,a] = converted.stdout.trim().split('\n');
       if (t && a) {
-        const matches = await candidates(t,a,duration,request,false);
+        const matches = await candidates(t,a,duration,request,false,null);
         if (matches.length) return matches;
       }
     }
   }
-  return [];
+  return extra ? extra(track, artistName, duration).catch(() => []) : [];
 }
 
 const run = promisify(execFile);
@@ -112,12 +113,19 @@ async function fromUpload(id, title, duration) {
 }
 
 // Return readable text immediately. Never treat duration alone as proof of sync.
-export function createLyricLookup(hear, search = candidates, fallback = fromUpload, match = null) {
+export function createLyricLookup(hear, search = candidates, fallback = fromUpload, match = null, skill = null, store = null) {
   const cache = new Map();
-  return function lookup(id, title, artist, duration) {
-    const token = JSON.stringify([id, title, artist, Math.round(duration)]);
+  /** @param {string} id @param {string} title @param {string} artist @param {number} duration */
+  function lookup(id, title, artist, duration) {
+    // A recording id pins the audio, so rounding differences in duration must not split the cache.
+    const token = JSON.stringify(id ? [id, title, artist] : [id, title, artist, Math.round(duration)]);
     const previous = cache.get(token);
     if (previous?.expires > Date.now()) return previous.data;
+    const saved = id && store?.read(token);
+    if (saved?.status === 'synced') {
+      cache.set(token, {expires: Date.now()+86400000, data: saved});
+      return saved;
+    }
     if (cache.size >= 64) cache.delete(cache.keys().next().value);
     /** @type {{expires:number,data:{status:string,text?:string,source?:string,lines?:any[]}}} */
     const entry = { expires: Date.now() + 300000, data: { status: 'searching' } };
@@ -136,10 +144,24 @@ export function createLyricLookup(hear, search = candidates, fallback = fromUplo
       const timed = (rows || []).filter(r => r.syncedLyrics).map(r => parseLrc(r.syncedLyrics)).filter(l=>l.length);
       const text = entry.data.text || rows?.[0]?.plainLyrics || timed[0]?.map(line => line.text).join('\n');
       if (!text) { entry.data = {status:'missing'}; return; }
-      const source = entry.data.source || 'LRCLIB';
+      const source = entry.data.source || rows?.[0]?.source || 'LRCLIB';
       entry.data = {status:'plain', text, source};
       if (!id || (!timed.length && !match)) return;
       entry.data = {status:'aligning',text,source};
+      // Last resort: the local music-lyrics-timeline skill (MMS forced alignment of the known text).
+      const alignLocally = async () => {
+        if (!skill?.align || !id) return false;
+        const plain = text.split(/\r?\n/).map(line => line.replace(/\[\d{1,2}:\d{2}(?:\.\d+)?\]/g, '').trim()).filter(Boolean).join('\n');
+        const lines = await skill.align({id,text:plain,language:/\p{Script=Han}/u.test(plain) ? 'zh' : undefined}).catch(()=>[]);
+        if (lines.length >= 3 && lines.some(line=>line.words?.length)) {
+          entry.data = {status:'synced',source:`${source} · aligned locally`,lines};
+          entry.expires = Date.now()+86400000;
+        } else {
+          entry.data = {status:'plain',text,source,alignFailed:true};
+          entry.expires = Date.now()+15000;
+        }
+        return true;
+      };
       const target = timed[0] || text.split(/\r?\n/).filter(s=>s.trim()).map(text=>({text}));
       if (match && target.length >= 3 && text.length < 16000) {
         const evidence = await match(id,target).catch(()=>[]);
@@ -150,7 +172,10 @@ export function createLyricLookup(hear, search = candidates, fallback = fromUplo
           return;
         }
       }
-      if (!timed.length) { entry.data = {status:'plain',text,source}; return; }
+      if (!timed.length) {
+        if (await alignLocally()) return;
+        entry.data = {status:'plain',text,source}; return;
+      }
       const speech = await hear(id).catch(() => []);
       for (const lines of timed) {
         const aligned = alignLyrics(lines, speech, duration || Infinity);
@@ -160,11 +185,15 @@ export function createLyricLookup(hear, search = candidates, fallback = fromUplo
           return;
         }
       }
-      entry.data = { status: 'plain', text };
+      if (await alignLocally()) return;
+      entry.data = { status: 'plain', text, source };
     })().catch(() => {
       entry.data = { status: 'error' };
       entry.expires = Date.now() + 15000;
-    });
+    }).finally(() => { if (id && entry.data.status === 'synced') store?.write(token, entry.data); });
     return entry.data;
-  };
+  }
+  // Lookups still searching or aligning; background prefetch waits for zero.
+  lookup.busy = () => [...cache.values()].filter(e => ['searching','aligning'].includes(e.data.status) && e.expires > Date.now()).length;
+  return lookup;
 }

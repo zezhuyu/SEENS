@@ -13,6 +13,7 @@
   <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
   <link rel="manifest" href="./manifest.json" />
   <script src="./base-path.js"></script>
+  <script src="./radio-mix.js"></script>
   <script src="./now-playing.js"></script>
   <script src="./listening.js"></script>
   <script>
@@ -750,7 +751,7 @@ function ArtReveal({ piece, loading, onDismiss, onReturn, onNext }) {
 }
 
 // ── SettingsPanel ────────────────────────────────────────────────────────────
-function SettingsPanel({ listener, listening, autoplay, setAutoplay, clockLyrics, setClockLyrics, open, onClose, sessionActions, restIntervalMin, setRestIntervalMin, restDurationMin, setRestDurationMin, sysAudioDevice, setSysAudioDevice, pluginsVersion }) {
+function SettingsPanel({ listener, listening, autoplay, setAutoplay, clockLyrics, setClockLyrics, autoTranscribe, setAutoTranscribe, open, onClose, sessionActions, restIntervalMin, setRestIntervalMin, restDurationMin, setRestDurationMin, sysAudioDevice, setSysAudioDevice, pluginsVersion }) {
   const [s, setS]           = useState(null);   // server settings
   const [auth, setAuth]     = useState({});
   const [sysDevices, setSysDevices]     = useState(null);  // macOS audio output list
@@ -1181,6 +1182,18 @@ function SettingsPanel({ listener, listening, autoplay, setAutoplay, clockLyrics
           </label>
           <p className="clock-hint">Double-tap the clock to expand or return. Lyrics appear when synced lines are available.</p>
         </div>}
+
+        <div className="settings-section">
+          <div className="settings-section-label">Lyrics</div>
+          <label className="settings-row">
+            <span className="settings-row-label">Automatically align or transcribe lyrics locally</span>
+            <input type="checkbox" checked={autoTranscribe} onChange={e=>{
+              setAutoTranscribe(e.target.checked);
+              localStorage.setItem('autoTranscribeLyrics',e.target.checked?'1':'0');
+            }}/>
+          </label>
+          <p className="clock-hint">Generate an AI draft locally when lyrics are unavailable.</p>
+        </div>
 
         <div className="settings-section location-settings">
           <div className="settings-section-label">Location</div>
@@ -1888,7 +1901,7 @@ function RadioGlyph({size=28}) {
   </svg>;
 }
 
-function LiveLyrics({audioRef,track,visible,clockTarget}) {
+function LiveLyrics({audioRef,track,visible,clockTarget,autoTranscribe}) {
   const [data,setData] = useState({status:'searching'});
   const [active,setActive] = useState(-1);
   const lyricFill = useRef(null);
@@ -1896,6 +1909,7 @@ function LiveLyrics({audioRef,track,visible,clockTarget}) {
   const draftRequest = useRef(null);
   useEffect(()=>()=>draftRequest.current?.abort(),[]);
   const transcribe = async () => {
+    if (!id || draftStatus === 'working') return;
     const request = new AbortController();
     draftRequest.current = request;
     setDraftStatus('working');
@@ -1903,6 +1917,7 @@ function LiveLyrics({audioRef,track,visible,clockTarget}) {
       const res = await fetch('/api/stream/lyrics/transcribe/'+id,{method:'POST',signal:request.signal});
       if (!res.ok) throw Error();
       const {lines} = await res.json();
+      if (request.signal.aborted) return;
       if (!lines?.length) throw Error();
       setData({status:'synced',source:'AI draft',lines});
       setDraftStatus('');
@@ -1913,6 +1928,9 @@ function LiveLyrics({audioRef,track,visible,clockTarget}) {
   const artist = track.resolvedArtist || track.resolved_artist || track.artist || '';
   const source = track.streamUrl || track.stream_url || track.previewUrl;
   const id = source?.match(/\/api\/stream\/([\w-]{11})(?:\?|$)/)?.[1] || '';
+  useEffect(() => {
+    if (autoTranscribe && id && !draftStatus && (['missing','error'].includes(data.status) || (data.status==='plain' && data.alignFailed))) transcribe();
+  },[autoTranscribe,id,draftStatus,data.status,data.alignFailed]);
   const [delay,setDelay] = useState(() => Number(localStorage.getItem('lyrics-delay:'+id)) || 0);
   useEffect(() => {
     const audio = audioRef.current;
@@ -1960,9 +1978,16 @@ function LiveLyrics({audioRef,track,visible,clockTarget}) {
       // Paint from the media clock so seeking, pauses and rate changes stay in sync.
       const fill = lyricFill.current;
       if (current && line.words && fill && fill.dataset.line === String(i)) {
-        for (const [j,w] of line.words.entries()) {
-          const fraction = Math.min(1, Math.max(0, (time-w.start)/(w.end-w.start)));
-          const mark = fill.children[j];
+        const currentWord = line.words.findLastIndex(w => Number.isFinite(w.start) && w.start <= time);
+        for (const [j,mark] of Array.from(fill.children).entries()) {
+          const w = line.words[j];
+          if (!w) {
+            mark.style.setProperty('--sung', time >= line.words.at(-1).end ? '100%' : '0%');
+            continue;
+          }
+          const fraction = j < currentWord ? 1 : j === currentWord
+            ? Math.min(1, Math.max(0, (time-w.start)/Math.max(.001,w.end-w.start))) : 0;
+          mark.style.setProperty('--gap', j <= currentWord ? '100%' : '0%');
           const progress = (fraction*100).toFixed(2)+'%';
           if (mark && mark.style.getPropertyValue('--sung') !== progress)
             mark.style.setProperty('--sung',progress);
@@ -1990,8 +2015,8 @@ function LiveLyrics({audioRef,track,visible,clockTarget}) {
     return <strong ref={lyricFill} data-line={active} className="lyric-progress">{words.map(w => {
       const gap = text.slice(cursor,w.from);
       cursor = w.to;
-      return <React.Fragment key={w.from}>{gap}<mark className="lyric-word">{text.slice(w.from,w.to)}</mark></React.Fragment>;
-    })}{text.slice(cursor)}</strong>;
+      return <span key={w.from}><mark className="lyric-word lyric-gap">{gap}</mark><mark className="lyric-word">{text.slice(w.from,w.to)}</mark></span>;
+    })}<mark className="lyric-word">{text.slice(cursor)}</mark></strong>;
   };
   if (clockTarget) return ReactDOM.createPortal(highlight(data.lines?.[active]?.text || ''),clockTarget);
   if (!visible) return null;
@@ -2011,7 +2036,7 @@ function LiveLyrics({audioRef,track,visible,clockTarget}) {
         <button onClick={()=>adjust(delay+.5)} aria-label="Show lyrics later">+</button>
       </> : draftStatus==='working' ? 'Transcribing this recording locally…' : <>
         <span>{draftStatus==='failed' ? 'No usable transcript. Try again later.' : status[data.status]}</span>
-        {id && ['missing','error'].includes(data.status) && <button onClick={transcribe}>Transcribe locally</button>}
+        {id && (['missing','error'].includes(data.status) || (data.status==='plain' && data.alignFailed)) && <button onClick={transcribe}>Transcribe locally</button>}
       </>}
     </div>
     {data.lines ? <div className="lyric-lines" ref={list}>
@@ -2053,6 +2078,7 @@ function SeensWidget({ size, setSize, dark, setDark, themeMode, setThemeMode, ac
   const launchSession = useRef(null);
   const [needsPlay,setNeedsPlay] = useState(false);
   const [clockLyrics,setClockLyrics] = useState(()=>localStorage.getItem('clockLyrics')==='1');
+  const [autoTranscribe,setAutoTranscribe] = useState(()=>localStorage.getItem('autoTranscribeLyrics')!=='0');
   const [clockTarget,setClockTarget] = useState(null);
   const playingSong = useRef(null);
   const tapTimer = useRef(null);
@@ -2115,7 +2141,7 @@ function SeensWidget({ size, setSize, dark, setDark, themeMode, setThemeMode, ac
   const ttsPlayingRef        = useRef(false);
   const startedRef           = useRef(false);
   const playingRef           = useRef(false);
-  const volumeRef            = useRef(volume);
+  const mixer = useRef(null);
   const coldStartTrackRef    = useRef(null);
   const userChatPendingRef   = useRef(false); // blocks scheduler from stealing cold-start slot
   const skipAfterTTSRef      = useRef(false);
@@ -2174,7 +2200,10 @@ function SeensWidget({ size, setSize, dark, setDark, themeMode, setThemeMode, ac
   // keep refs in sync with state/props
   useEffect(() => { playingRef.current = playing; }, [playing]);
   useEffect(() => { startedRef.current = started; }, [started]);
-  useEffect(() => { volumeRef.current = volume; }, [volume]);
+  useEffect(() => {
+    mixer.current ??= window.createRadioMix(audioRef.current,ttsRef.current,volume/100);
+    mixer.current.setVolume(volume/100);
+  },[volume]);
   useEffect(() => { categoryFilterRef.current = categoryFilter; }, [categoryFilter]);
   useEffect(() => {
     if (!isElectron || !window.__electron__?.setTrayStatus) return;
@@ -2508,7 +2537,7 @@ function SeensWidget({ size, setSize, dark, setDark, themeMode, setThemeMode, ac
   }, [restPiece, resting]);
 
   // ── audio / TTS functions (defined once, use refs)
-  const afterSpeech = useCallback(() => {
+  const afterSpeech = useCallback((overlap = false) => {
     if (!startedRef.current) return;
     const resume = resumeAfterIntro.current;
     const advance = coldStartTrackRef.current || (skipAfterTTSRef.current && autoNext.current);
@@ -2517,24 +2546,26 @@ function SeensWidget({ size, setSize, dark, setDark, themeMode, setThemeMode, ac
     skipAfterTTSRef.current = false;
     setNeedsIntro(false);
     if (resume) resume();
-    else if (advance) skipNextRef.current();
+    else if (advance) skipNextRef.current(false,null,overlap);
   }, []);
   const playNextTTS = useCallback(() => {
     if (!ttsQueueRef.current.length) { ttsPlayingRef.current = false; return; }
     ttsPlayingRef.current = true;
-    const url = ttsQueueRef.current.shift();
-    audioRef.current.volume = 0.05;
+    const clip = ttsQueueRef.current.shift();
+    const {url,transition} = clip;
+    mixer.current.speak(transition);
     ttsRef.current.src = url;
-    ttsRef.current.volume = 1;
+
     console.log('[TTS] play', url);
     ttsRef.current.play().then(() => {
       console.log('[TTS] play() resolved OK');
     }).catch((err) => {
+      if (!ttsPlayingRef.current || err.name === 'AbortError') return;
       console.warn('[TTS] play() rejected:', err?.name, err?.message);
       ttsPlayingRef.current = false;
-      audioRef.current.volume = volumeRef.current / 100;
+      mixer.current.finish();
       if (err.name === 'NotAllowedError' && coldStartTrackRef.current) {
-        ttsQueueRef.current.unshift(url);
+        ttsQueueRef.current.unshift(clip);
         setNeedsIntro(true);
         return;
       }
@@ -2542,8 +2573,8 @@ function SeensWidget({ size, setSize, dark, setDark, themeMode, setThemeMode, ac
     });
   }, [afterSpeech]);
 
-  const enqueueTTS = useCallback((url) => {
-    ttsQueueRef.current.push(url);
+  const enqueueTTS = useCallback((url,transition = false) => {
+    ttsQueueRef.current.push({url,transition});
     if (!ttsPlayingRef.current) playNextTTS();
   }, [playNextTTS]);
 
@@ -2696,9 +2727,9 @@ function SeensWidget({ size, setSize, dark, setDark, themeMode, setThemeMode, ac
       });
       return;
     }
+    mixer.current.track(track.videoId ?? track.video_id);
     audioRef.current.src = !isElectronApp && /^\/api\/stream\/[\w-]{11}$/.test(src)
       ? src + '?proxy=1' : src;
-    audioRef.current.volume = volumeRef.current / 100;
     // Skip load() when AirPlay is active — load() hard-resets WebKit's media
     // element state and tears down the AirPlay routing session. Setting src
     // already invokes the resource selection algorithm internally, so load()
@@ -2715,15 +2746,15 @@ function SeensWidget({ size, setSize, dark, setDark, themeMode, setThemeMode, ac
   }, []);
 
   const moving = useRef(false);
-  const skipNext = useCallback(async (isUserInitiated = false, command = null) => {
+  const skipNext = useCallback(async (isUserInitiated = false, command = null, keepVoice = false) => {
     if (moving.current) return;
     moving.current = true;
     const wasPlaying = !audioRef.current.paused;
-    if (command || ttsPlayingRef.current) {
+    if (!keepVoice && (command || ttsPlayingRef.current)) {
       ttsPlayingRef.current = false;
       ttsQueueRef.current = [];
       ttsRef.current.pause();
-      audioRef.current.volume = volumeRef.current / 100;
+      mixer.current.finish();
     }
     if (needsIntro) {
       ttsQueueRef.current = [];
@@ -2807,14 +2838,21 @@ function SeensWidget({ size, setSize, dark, setDark, themeMode, setThemeMode, ac
     const tts = ttsRef.current;
     const finish = () => {
       if (!ttsPlayingRef.current) return;
-      audioRef.current.volume = volumeRef.current / 100;
       ttsPlayingRef.current = false;
       playNextTTS();
-      if (!ttsPlayingRef.current) afterSpeech();
+      if (!ttsPlayingRef.current) {
+        mixer.current.finish();
+        afterSpeech();
+      }
     };
+    const overlap = () => {
+      if (!ttsPlayingRef.current || !coldStartTrackRef.current || ttsQueueRef.current.length) return;
+      if (tts.duration-tts.currentTime <= Math.min(3.5,tts.duration*.45)) afterSpeech(true);
+    };
+    tts.addEventListener('timeupdate',overlap);
     tts.addEventListener('ended', finish);
     tts.addEventListener('error', finish);
-    return () => { tts.removeEventListener('ended', finish); tts.removeEventListener('error', finish); };
+    return () => { tts.removeEventListener('timeupdate',overlap); tts.removeEventListener('ended', finish); tts.removeEventListener('error', finish); };
   }, [playNextTTS,afterSpeech]);
 
   // ── main audio event handlers
@@ -2822,15 +2860,18 @@ function SeensWidget({ size, setSize, dark, setDark, themeMode, setThemeMode, ac
     const audio = audioRef.current;
     if (!audio) return;
     const onPlay = () => {
+      if (audio.src === silentSrc) return;
       waitForInteractRef.current = false;
       setNeedsPlay(false);
       setPlaying(true);
     };
     const onPause   = () => setPlaying(false);
     const onEnded   = () => {
+      if (audio.src === silentSrc) return;
       setPlaying(false);
       if (!autoNext.current && !coldStartTrackRef.current) return;
-      if (ttsPlayingRef.current) skipAfterTTSRef.current = true;
+      if (ttsPlayingRef.current && mixer.current.outgoing && !coldStartTrackRef.current) skipNextRef.current(false,null,true);
+      else if (ttsPlayingRef.current) skipAfterTTSRef.current = true;
       else skipNextRef.current();
     };
     let retrying = null;
@@ -2856,9 +2897,10 @@ function SeensWidget({ size, setSize, dark, setDark, themeMode, setThemeMode, ac
       setDjText(text);
       setDjMessages(prev=>[...prev,{from:'dj',text,time:fmtClock(new Date())}]);
     };
-    const onError = () => recover();
+    const onError = () => { if (audio.src !== silentSrc) recover(); };
     retryPlayback.current = recover;
     const onTimeUpdate = () => {
+      if (audio.src === silentSrc) return;
       const cur = audio.currentTime, dur = audio.duration;
       // Hold the display at 0:00 / --:-- until the new track's currentTime
       // actually advances. Without this, stale audio.duration from the previous
@@ -2898,8 +2940,8 @@ function SeensWidget({ size, setSize, dark, setDark, themeMode, setThemeMode, ac
           body: JSON.stringify({ clientId: clientIdRef.current, previous: playingSong.current }),
         }).catch(() => {});
       }
-      // Fire pending DJ intro at 8s remaining
-      if (!introFiredRef.current && pendingIntroTTSRef.current && remaining <= 8 && dur > 15) {
+      // Start the segue over the final four seconds
+      if (!introFiredRef.current && pendingIntroTTSRef.current && remaining <= 4 && dur > 15) {
         introFiredRef.current = true;
         const url = pendingIntroTTSRef.current;
         const target = pendingIntroTrackRef.current;
@@ -2909,7 +2951,7 @@ function SeensWidget({ size, setSize, dark, setDark, themeMode, setThemeMode, ac
         const from = playingSong.current;
         transitionStillTargetsNext(target).then(matches => {
           if (!autoNext.current || from !== playingSong.current) return;
-          if (matches) enqueueTTS(url);
+          if (matches && !audio.ended) enqueueTTS(url,true);
           else {
             transitionReqRef.current = false;
             introFiredRef.current = false;
@@ -2952,7 +2994,7 @@ function SeensWidget({ size, setSize, dark, setDark, themeMode, setThemeMode, ac
       }
       if (msg.agent) setDjAgent(msg.agent);
       const audio = audioRef.current;
-      const audioActive = playingRef.current || ttsPlayingRef.current || (audio.src && !audio.ended && !audio.error);
+      const audioActive = playingRef.current || ttsPlayingRef.current || (audio.src && audio.src !== silentSrc && !audio.ended && !audio.error);
       const userAsked = msg.trigger === 'user-chat';
       const intent = msg.playIntent ?? (userAsked ? 'now' : 'end');
 
@@ -3304,6 +3346,7 @@ function SeensWidget({ size, setSize, dark, setDark, themeMode, setThemeMode, ac
     clearTimeout(restPhaseTimer.current);
     clearInterval(narratePollRef.current);
     narratePollRef.current = null;
+    mixer.current.finish();
     ttsRef.current.pause();
     ttsRef.current.src = '';
     ttsQueueRef.current         = []; // discard any queued narration so it can't play after rest ends
@@ -3372,6 +3415,7 @@ function SeensWidget({ size, setSize, dark, setDark, themeMode, setThemeMode, ac
     const audio = audioRef.current;
     const tts   = ttsRef.current;
     audio.pause();
+    mixer.current.reset();
     audio.src = '';
     tts.pause();
     tts.src = '';
@@ -3428,6 +3472,7 @@ function SeensWidget({ size, setSize, dark, setDark, themeMode, setThemeMode, ac
     clearInterval(narratePollRef.current);
     narratePollRef.current = null;
     narratedPieceRef.current = null; // allow the next piece to be narrated
+    mixer.current.finish();
     ttsRef.current.pause();
     ttsRef.current.src = '';
     ttsQueueRef.current   = []; // discard queued narration for the piece we're leaving
@@ -3802,7 +3847,7 @@ function SeensWidget({ size, setSize, dark, setDark, themeMode, setThemeMode, ac
         <div className="vol" style={{ paddingTop:'6px' }}>
           <Icon.Vol/>
           <input type="range" min={0} max={100} value={volume}
-            onChange={e => { const v = Number(e.target.value); setVolume(v); audioRef.current.volume = v / 100; }}/>
+            onChange={e => setVolume(Number(e.target.value))}/>
           {/* AirPlay icon button — right of volume slider */}
           {(airplayInSafari || isElectron) && size !== 'mini' && (
             <div style={{ position:'relative', flexShrink:0 }}>
@@ -3916,7 +3961,7 @@ function SeensWidget({ size, setSize, dark, setDark, themeMode, setThemeMode, ac
           <button className={`tab-btn ${activeTab==='lyrics'?'active':''}`} onClick={()=>setActiveTab('lyrics')}>Lyrics</button>
         </div>
         <div className="tab-body">
-          {lyricTrack && started && <LiveLyrics key={lyricTrack.streamUrl || lyricTrack.stream_url || lyricTrack.previewUrl || lyricTrack.title} audioRef={audioRef} track={lyricTrack} visible={!bigClock && activeTab==='lyrics'} clockTarget={clockTarget}/>}
+          {lyricTrack && started && <LiveLyrics key={lyricTrack.streamUrl || lyricTrack.stream_url || lyricTrack.previewUrl || lyricTrack.title} audioRef={audioRef} track={lyricTrack} visible={!bigClock && activeTab==='lyrics'} clockTarget={clockTarget} autoTranscribe={autoTranscribe}/>}
           {activeTab === 'lyrics' ? (!lyricTrack && <div className="lyric-tools">Waiting for music…</div>) : activeTab === 'queue' ? (
             <div className="queue">
               <div className="queue-list">
@@ -3993,18 +4038,8 @@ function SeensWidget({ size, setSize, dark, setDark, themeMode, setThemeMode, ac
             <div className="station-name">SEENS<div>YOUR AI RADIO STATION</div></div>
           </>}
           <button className="ti-btn" onClick={() => {
-            // Prepare the DJ element directly from the Tune In gesture.
-            // Only unlock ttsRef (not audioRef) — playing on audioRef triggers onEnded→skipNext
-            // as an unwanted side effect. Blocked music gets its own play button.
-            const silentSrc = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQAAAAA=';
-            try {
-              const t = ttsRef.current; t.src = silentSrc; t.volume = 0; t.play().catch(() => {});
-            } catch {}
-            try {
-              const ac = new AudioContext();
-              ac.createBufferSource().connect(ac.destination);
-              ac.resume();
-            } catch {}
+            mixer.current.unlock();
+            primePlayback(audioRef.current, ttsRef.current);
             startRadio();
           }} disabled={overlayLabel !== 'Tune in'}>{!isElectronApp && overlayLabel==='Tune in'?'Tune In':overlayLabel}</button>
         </div>
@@ -4042,7 +4077,7 @@ function SeensWidget({ size, setSize, dark, setDark, themeMode, setThemeMode, ac
         style={{ position:'fixed', left:'-9999px', top:0, width:1, height:1, opacity:0 }} />
 
       {/* Settings panel */}
-      <SettingsPanel listener={listener} listening={listening} autoplay={autoplay} setAutoplay={setAutoplay} clockLyrics={clockLyrics} setClockLyrics={setClockLyrics}
+      <SettingsPanel listener={listener} listening={listening} autoplay={autoplay} setAutoplay={setAutoplay} clockLyrics={clockLyrics} setClockLyrics={setClockLyrics} autoTranscribe={autoTranscribe} setAutoTranscribe={setAutoTranscribe}
         open={showSettings}
         sessionActions={!isElectronApp && started && <div className="session-actions">
           <button className="settings-btn" onClick={()=>{setShowSettings(false); exitSession()}}>End session</button>
@@ -4077,6 +4112,16 @@ function SeensWidget({ size, setSize, dark, setDark, themeMode, setThemeMode, ac
 
 // ── App ──────────────────────────────────────────────────────────────────────
 const isElectronApp = !!window.__electron__?.isElectron;
+// WebKit can require a direct tap for each element. Use 15 ms of real
+// silent PCM so both players can start before the session request returns.
+const silentSrc = 'data:audio/wav;base64,UklGRhQBAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YfAAAAAA' + 'A'.repeat(319) + '=';
+function primePlayback(music, voice) {
+  for (const element of [music, voice]) {
+    element.src = silentSrc;
+    element.play().catch(() => {}); // Real playback retains its tap-to-retry fallback.
+  }
+}
+
 const homeScreen = !isElectronApp && (navigator.standalone === true ||
   matchMedia('(display-mode: standalone), (display-mode: fullscreen)').matches);
 function getElectronSize() { return window.innerHeight < 420 ? 'mini' : 'expanded'; }
@@ -4112,7 +4157,7 @@ function App() {
     return () => window.removeEventListener('resize', onResize);
   }, []);
   const [accent,          setAccent]          = useState('#33c173');
-  const [volume,          setVolume]          = useState(() => parseInt(localStorage.getItem('seens-volume') ?? '80') || 80);
+  const [volume,          setVolume]          = useState(() => Number(localStorage.getItem('seens-volume') ?? '80'));
   const [restIntervalMin, setRestIntervalMin] = useState(45);
   const [restDurationMin, setRestDurationMin] = useState(5);
   const [categoryFilter,  setCategoryFilter]  = useState('All');

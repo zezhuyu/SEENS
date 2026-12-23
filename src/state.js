@@ -346,6 +346,11 @@ export function clearSession() {
   db.prepare("INSERT OR REPLACE INTO prefs (key, value) VALUES ('session.context', '')").run();
 }
 
+// Drop one upcoming song, only while it still has the recording that failed to load.
+export function removeQueueItem(id, videoId = null) {
+  return db.prepare('DELETE FROM queue WHERE id = ? AND video_id IS ?').run(id, videoId).changes === 1;
+}
+
 // Remove the first n items from the queue so the item at index n becomes next
 export function skipToIndex(n) {
   if (n <= 0) return;
